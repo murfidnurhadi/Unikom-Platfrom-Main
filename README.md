@@ -1,36 +1,37 @@
-# Kōenji Station
+# UNIKOM 3D — Mini Planet Bandung
 
-Walk through Tokyo’s Kōenji Station at sunset in 2026 or in the summer of 2126.
+Jelajahi kawasan kampus **Universitas Komputer Indonesia (UNIKOM)** di Jl. Dipatiukur dalam dunia 3D interaktif berbentuk planet mini bertema Bandung (*Paris van Java*), dibangun dengan **Three.js** dan **WebGPU**.
 
-[Play the demo](https://norio.github.io/tokyo-platform/) · [Start in 2126](https://norio.github.io/tokyo-platform/?year=2126)
+[Repository GitHub](https://github.com/murfidnurhadi/Unikom-Platfrom-Main)
 
-Mobile devices run in first person without loading VRM avatars to reduce memory usage. Move with the left stick and drag to look around.
+> **Catatan:** Aplikasi ini mewajibkan browser dengan dukungan **WebGPU**.
 
-On desktop, click to start in first person. Press **V** or click the view button to cycle through **FPS → TPS → Stream → FPS**. Look around with the **mouse** and use the **wheel** to zoom in third-person or stream mode. Use **WASD** to move relative to the camera, hold **Shift** to run or **C** to crouch, and press **T** to switch years.
+## Kawasan & Landmark
 
-The initial avatar is `public/AvatarSample_L.vrm`. Press **Esc** to release the mouse, then drop a self-contained `.vrm` file anywhere on the page to replace it. Dropped models stay in the browser. **R** restarts the walk with the current avatar. Reload the page to restore the default.
+Dunia bola berjari-jari 200 meter ini memadukan area kampus UNIKOM dengan sejumlah kawasan dan ikon Bandung:
 
-In 2126, press **F** to switch all water reflections between SSR and planar.
+- **Kampus UNIKOM:** Jl. Dipatiukur, Masjid Baiturrahman, dan Radio UNIKOM (menggunakan data aset di `public/unikom/`).
+- **Pusat Kota & Sejarah:** Jl. Asia Afrika (KM 0, Gedung Merdeka, Hotel Homann, Hotel Preanger), Alun-alun Bandung, Gasibu, Gedung Sate, dan Stasiun Bandung.
+- **Jl. Braga & Gang Seni:** Pertokoan bergaya Hindia Belanda / Art Deco, kafe trotoar, lukisan, Gg. Affandi, dan Gg. Cikapundung bermural.
+- **Dago, Lembang & Sekitarnya:** Kawasan Dago, Lembang (kebun stroberi, padang sapi, observatorium, warung surabi), kebun teh, sawah, situ taman kota, dan lapangan bola.
 
-Press **P** or click **Stats & quality** to see the render resolution and effective pixel ratio. Press **Esc** to release the pointer. On desktop, select **PixelRatio** to render at 0.50×–2.00× the viewport dimensions, subject to the GPU texture size limit. **Auto** follows the display up to 1.60× and about 3.5 million pixels. The browser remembers your selection.
+## Fitur Utama
 
-## Stream mode
+- **Dunia Hidup:** Lalu lintas kendaraan (angkot, mobil, motor, delman, becak), kereta uap, serta karakter beranimasi (`SkinnedMesh` dengan IK).
+- **Siklus Waktu & Cuaca:** Perubahan siang–malam otomatis (1 jam in-game = 40 detik) dengan preset waktu (`Subuh` sampai `Malam` serta mode `Auto`), pencahayaan malam dinamis, dan tombol cuaca hujan.
+- **Interaksi & Misi:** Sistem misi kurir NPC singkat (`Pak Darto` → `Teh Rina`), motor yang dapat dinaiki, indikator lokasi, serta banner nama area.
+- **Optimasi Planet:** *Chunked geometry*, *horizon culling*, *spatial hashing* untuk kontur tanah/jalan berlapis, serta penyesuaian resolusi untuk desktop dan perangkat mobile.
 
-From TPS, press **V** or click **TPS → Stream** and allow camera access on localhost or HTTPS. Face the camera with your shoulders in view. The avatar mirrors head movement, blinking, smiles, lip shapes, arm gestures, wrist rotation and individual finger movements. Expression and finger support depend on the VRM. Keep your fingertips, wrists and elbows in frame for best results. When an elbow is out of frame, its position is estimated.
+## Struktur Utama
 
-Look straight ahead and press **N** to set your neutral head angle. **Left-drag** to orbit around the avatar and **double-click** to return to the front view without changing the zoom. Use **WASD** to walk relative to the current camera angle and hold **Shift** to run. Switching modes moves the camera around the avatar while preserving the avatar’s position and facing. Hold the same movement keys through a switch to keep walking or running in the original direction. Changing the WASD combination or releasing and pressing again uses the new camera angle.
+- `src/main.ts` — Inisialisasi `WebGPURenderer` (*reversed depth buffer* & `ACESFilmicToneMapping`), kamera, kontrol `walker`, pemantau performa, dan *render loop*.
+- `src/unikomTiles.ts` — Pembangun dunia planet mini Bandung, kawasan UNIKOM, lalu lintas, kereta, cuaca, siklus waktu, misi, dan UI area.
+- `public/unikom/` — Aset kampus UNIKOM (`dipatiukur.bin.gz`, `dipatiukur.meta.json`, dan `unikom-logo.png`).
 
-The avatar turns its head and eyes toward the camera while following your nods and head tilts. Eye contact fades as the camera moves behind the avatar or far above or below the face. Eye movement uses the VRM's look-at settings.
+## Pengembangan Lokal
 
-Use the **wheel** to frame the shot, **T** to change the background year and **H** to hide or restore controls. Capture the browser window with OBS and add your microphone there. Tracking runs in browser workers using local models. The page requests video only and does not broadcast or record it. Press **V** again to stop the webcam and return to FPS where you are.
-
-## Development
-
-Run locally with Node.js 24 and a desktop browser with WebGPU.
+Pastikan Node.js dan browser yang mendukung WebGPU sudah terpasang.
 
 ```sh
 npm ci
 npm run dev
-```
-
-[MIT License](LICENSE) · [Asset credits](CREDITS.md)
