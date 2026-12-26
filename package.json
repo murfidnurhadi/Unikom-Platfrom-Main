@@ -1,12 +1,12 @@
 {
-  "name": "tokyo-platform",
+  "name": "Unikom-platform",
   "private": true,
   "version": "1.0.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5326 --strictPort",
-    "build": "tsc --noEmit && vite build",
+  "build": "vite build",
     "typecheck": "tsc --noEmit",
     "textures": "python scripts/textures.py",
     "profile": "node scripts/profile.mjs",
