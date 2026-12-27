@@ -8,23 +8,15 @@
  */
 import * as THREE from 'three'
 import type { Camera } from 'three'
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+import { R, isTouch, isMobile, Q, beep } from './worldConfig'
+import { createCharacterSystem } from './characters'
+import { createVehicleSystem } from './vehicles'
+import * as NpcQuest from './npcQuest'
+import { buildKebunKKN } from './kebunKKN'
+export { interactionAt, interact, isDialogOpen, resetGame, createRideBike } from './npcQuest'
 
 const ASSET_URL = ((import.meta as any).env?.BASE_URL ?? '/') + 'unikom/'
 let ASSET_META = null
-
-const R = 200
-const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window
-const isMobile = isTouch && Math.min(innerWidth, innerHeight) < 820
-const Q = {
-  pixelRatio: Math.min(devicePixelRatio, isMobile ? 1.3 : 1.75),
-  shadowMap: isMobile ? 1024 : 2048,
-  shadowRange: isMobile ? 34 : 46,
-  cullAngle: isMobile ? 0.95 : 1.15,
-  npcRange: isMobile ? 55 : 80,
-  terrainDetail: isMobile ? 56 : 72,
-}
-const beep = () => {}
 
 function createParisWorld(camera, renderer, group){
 const planet = new THREE.Group()
@@ -97,6 +89,13 @@ function orient(obj, up, forward){
   _x.crossVectors(forward, up).normalize(); _z.crossVectors(_x, up);
   _m4.makeBasis(_x, up, _z); obj.quaternion.setFromRotationMatrix(_m4);
 }
+
+/* ---------- MODE KAMPUS: peta kecil hanya sekitar UNIKOM ----------
+   CAMPUS_RADIUS = batas jalan kaki; dunia dibangun sedikit lebih luas (EDGE) agar tepinya tidak kosong.
+   Set COMPACT = false untuk kembali ke planet penuh. */
+const COMPACT = true, CAMPUS_RADIUS = 195, CAMPUS_EDGE = 40;
+let CAMPUS_C = null;                       // diisi setelah kerangka UF dibuat
+const inCampus = (d, extra = CAMPUS_EDGE) => !COMPACT || !CAMPUS_C || arcDist(d, CAMPUS_C) <= CAMPUS_RADIUS + extra;
 
 /* ---------- Random ber-seed ---------- */
 function mulberry32(a){ return function(){ a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
@@ -359,7 +358,7 @@ const B = {
     const f = projT(fwd.clone(), this.up).normalize();
     this.right.crossVectors(f, this.up).normalize(); this.back.copy(f).negate();
     this.h0 = h0 ?? groundH(this.up);
-    this.ch = nearestChunk(this.up); this.M.identity(); this.stack.length = 0; this.target = 'solid'; this.grad = null; this.tag = 'misc';
+    this.ch = nearestChunk(this.up); this.skip = !inCampus(this.up); this.M.identity(); this.stack.length = 0; this.target = 'solid'; this.grad = null; this.tag = 'misc';
     return this;
   },
   push(x = 0, y = 0, z = 0, ry = 0, rx = 0, rz = 0, s = 1){
@@ -385,6 +384,7 @@ const B = {
   },
   /** Tulis template dengan matriks lokal tambahan. color: hex atau [r,g,b]. */
   emit(t, m, color){
+    if (this.skip) return this;
     const buf = this.ch[this.target], M = _bm.multiplyMatrices(this.M, m), N = _bn.getNormalMatrix(M);
     const col = typeof color === 'number' ? rgb(color) : color;
     const p = t.p, n = t.n, v = _bv, w = _bw, nv = _bnv;
@@ -423,6 +423,7 @@ const B = {
   glowOff(){ this.target = 'solid'; return this; },
   /** Papan teks (atlas bersama). Menghadap −Z lokal. */
   sign(text, w, h, style, x = 0, y = 0, z = 0, ry = 0, twoSided = false){
+    if (this.skip) return this;
     const cell = atlasCell(text, style);
     const m = _bm.multiplyMatrices(this.M, this._m(x, y, z, 1, 1, 1, 0, ry, 0));
     const corners = [[-w / 2, -h / 2, 0], [w / 2, -h / 2, 0], [w / 2, h / 2, 0], [-w / 2, h / 2, 0]];
@@ -440,7 +441,7 @@ const B = {
     return this;
   },
   /** Titik lampu: dipakai untuk halo cahaya & lampu titik malam hari. */
-  lightAt(x, y, z, kind = 'warm'){ const w = this.world(...new V3(x, y, z).applyMatrix4(this.M).toArray(), new V3()); this.ch.light.push({ p: w, kind }); LIGHTS.push({ p: w, kind }); return this; },
+  lightAt(x, y, z, kind = 'warm'){ if (this.skip) return this; const w = this.world(...new V3(x, y, z).applyMatrix4(this.M).toArray(), new V3()); this.ch.light.push({ p: w, kind }); LIGHTS.push({ p: w, kind }); return this; },
 };
 const _bm = new THREE.Matrix4(), _bn = new THREE.Matrix3(), _bv = new V3(), _bw = new V3(), _bnv = new V3();
 const _bt = new THREE.Matrix4(), _bp = new V3(), _bq = new THREE.Quaternion(), _be = new THREE.Euler(), _bs = new V3(), _bI = new THREE.Matrix4();
@@ -489,7 +490,9 @@ const signW = (text, style, h) => atlasCell(text, style).aspect * h;
 
 /* ---------- Permukaan (jalan, trotoar, gang): tulis langsung titik dunia ---------- */
 /** Strip permukaan: pts = [[kiri, kanan], ...] (arah satuan), angkat lift di atas tanah, warna per segmen. */
+const _cp0 = new V3();
 function surfQuad(ch, a, b, c, d, col){
+  if (!inCampus(_cp0.copy(a).normalize())) return;
   // winding tetap menghadap ke luar; normal = arah 'atas' bola agar ubin rata tidak belang karena cahaya
   const fn = new V3().subVectors(b, a).cross(new V3().subVectors(c, a));
   if (fn.dot(a) < 0){ [b, d] = [d, b]; }
@@ -1181,7 +1184,13 @@ const ROAD_STYLE = {
 function addRoad(points, style, opts = {}){
   const st = ROAD_STYLE[style], segs = [];
   for (let i = 0; i < points.length - 1; i++){
-    const s = makeSeg(points[i], points[i + 1]);
+    let s = makeSeg(points[i], points[i + 1]);
+    if (COMPACT){
+      const N = Math.max(1, Math.ceil(s.len / 3)); let t0 = -1, t1 = -1;
+      for (let k = 0; k <= N; k++) if (inCampus(segPoint(s, k / N))){ if (t0 < 0) t0 = k / N; t1 = k / N; }
+      if (t0 < 0) continue;
+      s = makeSeg(segPoint(s, t0), segPoint(s, t1));
+    }
     if (s.len < 0.5) continue;
     Object.assign(s, { style, st, name: opts.name, hw: st.width / 2 + st.sw + 0.4, margin: style === 'gang' ? 3 : 7, opts, road: segs });
     padHash.road.insert(s, segPoint(s, 0.5), s.len / 2 + s.hw + s.margin + 2);
@@ -1387,6 +1396,7 @@ const m2deg = (m) => m / R * 180 / Math.PI;
 const KF = makeFrame(13, 0);          // Kota / Braga
 const GF = makeFrame(52, 0);          // Gasibu & Gedung Sate
 const UF = makeFrame(0, 90);          // aset UNIKOM (e = x + 62.5, n = y + 42.5)
+CAMPUS_C = UF.at(0, 14);
 const DF = makeFrame(28, 140);        // Dago
 const LF = makeFrame(38, 212);        // Lembang
 const nRing = -13 * Math.PI / 180 * R;
@@ -1443,6 +1453,18 @@ addRoad(latPts(SOUTH_LAT, 0, 360, 8), 'avenue', { name: 'Jl. Soekarno-Hatta' });
 // gang tembus bermural dari Braga ke Jl. Sunda & dari Braga ke Banceuy
 const GANG_AFFANDI = addRoad([KF.at(4, -7.5), KF.at(68, -7.5)], 'gang', { name: 'Gg. Affandi', mural: true });
 addRoad([KF.at(-4, 33.5), KF.at(-68, 33.5)], 'gang', { name: 'Gg. Cikapundung', mural: true });
+
+/* ---------- Kampung belakang kampus (utara aset, n > 67,5): 3 gang melintang + gang penghubung.
+   Rumah di sepanjang gang dibuat otomatis oleh generateKampung(). ---------- */
+if (COMPACT){
+  const gang = (e0, n0, e1, n1, name) => {
+    const k = Math.max(1, Math.ceil(Math.hypot(e1 - e0, n1 - n0) / 24));
+    addRoad(Array.from({ length: k + 1 }, (_, i) => UF.at(e0 + (e1 - e0) * i / k, n0 + (n1 - n0) * i / k)), 'gang', { name, mural: true });
+  };
+  [[76, 'Gg. KKN 1'], [101, 'Gg. KKN 2'], [126, 'Gg. KKN 3']].forEach(([n, name]) => gang(-146, n, 146, n, name));
+  for (const e of [-73, 0, 73]) gang(e, 76, e, 126, 'Gg. Sekeloa');
+  for (const e of [-146, 146]) gang(e, 5.7, e, 126, 'Gg. Belakang Kampus');   // jalan masuk dari Jl. Dipatiukur
+}
 
 /* ---------- 3. Kawasan terlarang untuk kampung (taman, kebun, lapangan) ---------- */
 const reserve = (dir, fwd, hw, hd, tag = 'reserve') => occOBB(dir, fwd, hw, hd, tag);
@@ -1563,6 +1585,10 @@ const SATE = bldGedungSate(P(GF, 0, 50.5, 180));   // muka gedung di n≈42, ser
   for (const [e, n, yaw] of [[-13, -36, 0], [11, -36, 0], [-13, 9, 180], [11, 9, 180], [-19, -20, 90], [17, -20, -90], [-19, 0, 90], [17, 0, -90]]){ const Pp = P(GF, e, n, yaw); B.begin(Pp.dir, Pp.fwd, groundH(Pp.dir) + 0.1); bench(); addColOBB(Pp.dir, Pp.fwd, 0.95, 0.35, { h: 1 }); }
   addArea('Gedung Sate', 'Lapangan Gasibu · enam "tusuk sate" di puncak menara', GF.at(0, 10), 40);
 }
+/* ---------- Kebun terpadu KKN (kampung belakang kampus) — lihat kebunKKN.ts ---------- */
+const kebunCtx = { B, UF, H0, makeOBB, addZonePad, occOBB, addColOBB, addArea, surfQuad, onGround, nearestChunk,
+  signW, bush, flowerPot, treePalm, treeFrangi, colFree, R }
+buildKebunKKN(kebunCtx)
 /* ---------- 6. Stasiun ---------- */
 bldStation(PL(-24.4, STATION_LON, 0));
 {
@@ -1823,7 +1849,7 @@ function fillGreens(){
     const y = 1 - (i + 0.5) / N * 2, r = Math.sqrt(1 - y * y), t = ga * i;
     const d = new V3(Math.cos(t) * r, y, Math.sin(t) * r);
     const j = expmap(d, tangentFrame(d).east, rr(-2.5, 2.5));
-    if (!freeCircle(j, 2.4)) continue;
+    if (!inCampus(j) || !freeCircle(j, 2.4)) continue;
     const lat = latOf(j), h = H2(j);
     let type;
     if (arcDist(j, LF.o) < 70 || lat > 55) type = chance(0.75) ? 'pine' : 'round';
@@ -1895,7 +1921,7 @@ function buildAsset(buf){
       if (P.glass) cc = [Math.min(255, P.c[0] * 0.6 + ASSET_GLOW_WARM[0] * 0.4), Math.min(255, P.c[1] * 0.6 + ASSET_GLOW_WARM[1] * 0.4), Math.min(255, P.c[2] * 0.6 + ASSET_GLOW_WARM[2] * 0.4)];
       if (P.emis) cc = P.c.map((v) => Math.min(255, v * 1.2 + 30));
       for (const p of [tmpA, tmpB, tmpC]) buf2.push(p.x, p.y, p.z, n.x, n.y, n.z, cc[0], cc[1], cc[2]);
-      if (!glow && Math.max(a[2], b[2], c[2]) <= 0.7) ASSET_FLOOR.push(tmpA.x, tmpA.y, tmpA.z, tmpB.x, tmpB.y, tmpB.z, tmpC.x, tmpC.y, tmpC.z);
+      if (Math.abs(n.dot(upC)) > 0.7) ASSET_FLOOR.push(tmpA.x, tmpA.y, tmpA.z, tmpB.x, tmpB.y, tmpB.z, tmpC.x, tmpC.y, tmpC.z);
       tris++;
     };
     for (let t = 0; t < h.nt; t++){
@@ -1977,7 +2003,7 @@ const POOL_LIGHTS = [];
    (terrain, aspal/trotoar/ubin 'surf', lantai rendah aset), bukan dari fungsi groundH.
    Segitiga menghadap atas diindeks di grid 3D 6 m; query = sinar radial dari pusat planet.
    ===================================================================== */
-const WALK = { cell: 4, map: new Map(), src: [], Q: 4194304, STEP: 1.3 };
+const WALK = { cell: 4, map: new Map(), src: [], Q: 4194304, STEP: 0.7 };
 const wkKey = (ix, iy, iz) => ((ix + 512) << 20) | ((iy + 512) << 10) | (iz + 512);
 /**
  * Indeks segitiga menghadap atas. PENTING: setiap segitiga dimasukkan ke SEMUA sel yang
@@ -2022,7 +2048,7 @@ function walkSurface(d, ref){
   const gh = groundHFast(d), fin = Number.isFinite(ref);
   const lo = Math.min(fin ? ref - 3 : gh - 3, gh - 2.5), hi = Math.max(fin ? lim + 0.5 : gh + 12, gh + 1);
   _wkKeys.length = 0;
-  for (let r = lo; r <= hi + cell * 0.3; r += cell * 0.45){
+  for (let r = lo; r <= hi + cell * 0.3; r += cell * 0.2){
     const rr_ = R + Math.min(r, hi);
     const k = wkKey(Math.floor(d.x * rr_ / cell), Math.floor(d.y * rr_ / cell), Math.floor(d.z * rr_ / cell));
     if (_wkKeys.length === 0 || _wkKeys[_wkKeys.length - 1] !== k) _wkKeys.push(k);
@@ -2154,817 +2180,32 @@ function updatePoolLights(focus, nightK, dt){
   POOL_LIGHTS.forEach((l, i) => { const L = near[i]; if (L){ l.position.copy(L[1].p); l.intensity = 9 * nightK; } else l.intensity = 0; });
 }
 
-/* =====================================================================
-   10. KARAKTER REALISTIS (SkinnedMesh prosedural, 1 draw call per tokoh)
-   Kerangka: root → hips → spine → chest → neck → head;
-             chest → lengan atas → lengan bawah → tangan; hips → paha → betis → kaki.
-   Tinggi ±1,72 m. Animasi prosedural: diam, jalan, lari, lompat, salto, duduk, mengetik, mengayuh, naik motor.
-   ===================================================================== */
-const CHAR_MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
-const SKIN = [0xe8c4a0, 0xdcae86, 0xd09d74, 0xc58f66, 0xb57e58, 0xeac9a8];
-const HAIR = [0x1f1a18, 0x2b211c, 0x3a2a20, 0x161414];
-const SHIRTS = [0x3f6e8a, 0xc8704f, 0x5f8f86, 0xe8e2d6, 0x7a6aa8, 0xd9b25a, 0xb35d6b, 0x4f7d5c, 0x2f3a4a, 0xf2a3b6, 0x9cc9e8, 0xe98c6b];
-const PANTS = [0x2f3a4a, 0x3d4a6b, 0x4b4f63, 0x5c5a48, 0x1f2430, 0x6a5d50, 0x7a7f88];
-const HIJABS = [0xf2a3b6, 0x9cc9e8, 0xe8e2d6, 0xb9a3dc, 0xf6d36b, 0x7fbfae, 0xd98c8c, 0x2f3a4a];
-const BONE_DEF = [
-  // nama, induk, posisi relatif
-  ['root', null, [0, 0, 0]], ['hips', 'root', [0, 0.93, 0]], ['spine', 'hips', [0, 0.1, 0]], ['chest', 'spine', [0, 0.19, 0]],
-  ['neck', 'chest', [0, 0.2, 0]], ['head', 'neck', [0, 0.08, 0]],
-  ['uaL', 'chest', [0.185, 0.155, 0]], ['faL', 'uaL', [0, -0.28, 0]], ['handL', 'faL', [0, -0.25, 0]],
-  ['uaR', 'chest', [-0.185, 0.155, 0]], ['faR', 'uaR', [0, -0.28, 0]], ['handR', 'faR', [0, -0.25, 0]],
-  ['thL', 'hips', [0.092, -0.03, 0]], ['shL', 'thL', [0, -0.43, 0]], ['ftL', 'shL', [0, -0.42, 0]],
-  ['thR', 'hips', [-0.092, -0.03, 0]], ['shR', 'thR', [0, -0.43, 0]], ['ftR', 'shR', [0, -0.42, 0]],
-];
-const _geoCache = new Map();
-function cg(key, make){ let g = _geoCache.get(key); if (!g){ g = make(); if (g.index) g = g.toNonIndexed(); for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k); _geoCache.set(key, g); } return g; }
-/**
- * Buat tokoh. o: skin, hair (warna), hairStyle ('short'|'long'|'bun'|'hijab'|'bald'), hat ('cap'|'peci'|'caping'|'helmet'|null),
- * shirt, pants, shoes, sleeves ('short'|'long'), skirt (warna), bag, apron, jacket (warna rompi/jaket), glasses, female.
- */
-function makeHuman(o = {}){
-  const bones = {}, list = [];
-  for (const [name, parent, p] of BONE_DEF){
-    const b = new THREE.Bone(); b.name = name; b.position.set(...p);
-    if (parent) bones[parent].add(b);
-    bones[name] = b; list.push(b);
-  }
-  bones.root.updateMatrixWorld(true);
-  const parts = [];
-  const add = (bone, geo, color, m) => {
-    const g = geo.clone(); if (m) g.applyMatrix4(m);
-    g.applyMatrix4(bones[bone].matrixWorld);
-    const n = g.attributes.position.count, bi = list.indexOf(bones[bone]);
-    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), col = new Float32Array(n * 3), c = new THREE.Color(color);
-    for (let i = 0; i < n; i++){ si[i * 4] = bi; sw[i * 4] = 1; col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
-    g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(si, 4)); g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(sw, 4));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    parts.push(g);
-  };
-  const M = (x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1, rx = 0, ry = 0, rz = 0) => new THREE.Matrix4().compose(new V3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new V3(sx, sy, sz));
-  const sph = cg('sph', () => new THREE.SphereGeometry(1, 14, 10)), sphLo = cg('sphLo', () => new THREE.SphereGeometry(1, 9, 7));
-  const cyl = (rt, rb, h) => cg(`cy${rt}_${rb}_${h}`, () => new THREE.CylinderGeometry(rt, rb, h, 12, 1, true));
-  const skin = o.skin ?? pick(SKIN), shirt = o.shirt ?? pick(SHIRTS), pants = o.pants ?? pick(PANTS), shoes = o.shoes ?? 0x2a2a2e, hair = o.hair ?? pick(HAIR);
-  const sleeveC = o.sleeves === 'long' ? (o.jacket ?? shirt) : skin, torsoC = o.jacket ?? shirt;
-  // panggul & perut
-  add('hips', sph, pants, M(0, 0.0, 0, 0.15, 0.11, 0.105));
-  add('spine', cyl(0.125, 0.14, 0.2), shirt, M(0, 0.05, 0, 1, 1, 0.74));
-  add('spine', sph, shirt, M(0, -0.02, 0, 0.14, 0.08, 0.1));
-  // dada: profil putar (lathe) agar membulat seperti tubuh sungguhan
-  const torso = cg('torso' + (o.female ? 'f' : 'm'), () => new THREE.LatheGeometry([[0.12, -0.12], [0.145, -0.04], o.female ? [0.158, 0.04] : [0.162, 0.05], [0.16, 0.12], [0.13, 0.19], [0.05, 0.22], [0.001, 0.221]].map(([x, y]) => new THREE.Vector2(x, y)), 14));
-  add('chest', torso, torsoC, M(0, 0, 0, 1.12, 1, 0.68));
-  add('chest', sph, torsoC, M(0.17, 0.15, 0, 0.065, 0.06, 0.065)); add('chest', sph, torsoC, M(-0.17, 0.15, 0, 0.065, 0.06, 0.065));
-  if (o.jacket && o.jacket !== shirt) add('chest', cyl(0.03, 0.03, 0.3), shirt, M(0, 0.05, -0.105, 1, 1, 0.3));
-  // leher & kepala
-  add('neck', cyl(0.045, 0.05, 0.12), skin, M(0, 0.03, 0));
-  const hd = 'head';
-  add(hd, sph, skin, M(0, 0.1, 0, 0.098, 0.118, 0.108));
-  add(hd, sph, skin, M(0, 0.045, -0.035, 0.07, 0.06, 0.075));                        // rahang
-  add(hd, sphLo, mixHex(skin, 0x9c6a50, 0.15), M(0, 0.085, -0.108, 0.018, 0.026, 0.02));   // hidung
-  for (const s of [-1, 1]){
-    add(hd, sphLo, skin, M(s * 0.098, 0.095, 0.005, 0.018, 0.03, 0.022));             // telinga
-    add(hd, sphLo, 0xf6f3ee, M(s * 0.036, 0.118, -0.094, 0.017, 0.011, 0.01));         // putih mata
-    add(hd, sphLo, 0x231c19, M(s * 0.036, 0.118, -0.101, 0.009, 0.009, 0.006));         // pupil
-    add(hd, sphLo, hair, M(s * 0.038, 0.145, -0.098, 0.022, 0.006, 0.008, 0, 0, s * 0.12)); // alis
-  }
-  add(hd, sphLo, mixHex(skin, 0xa05050, 0.35), M(0, 0.05, -0.104, 0.024, 0.007, 0.008));    // bibir
-  // rambut / penutup kepala
-  const hs = o.hairStyle ?? 'short';
-  if (hs === 'hijab'){
-    const hc = o.hijab ?? pick(HIJABS);
-    add(hd, sph, hc, M(0, 0.11, 0.012, 0.112, 0.13, 0.118));
-    add(hd, cg('hijabDrape', () => new THREE.CylinderGeometry(0.075, 0.2, 0.22, 14, 1, true)), hc, M(0, -0.04, 0.01, 1, 1, 0.85));
-    add('chest', cg('hijabCape', () => new THREE.CylinderGeometry(0.16, 0.21, 0.16, 14, 1, true)), hc, M(0, 0.16, 0.005, 1, 1, 0.72));
-  } else if (hs !== 'bald'){
-    add(hd, sph, hair, M(0, 0.125, 0.012, 0.104, 0.108, 0.114));
-    add(hd, sph, hair, M(0, 0.165, -0.03, 0.096, 0.05, 0.085));
-    if (hs === 'long'){ add(hd, sph, hair, M(0, 0.03, 0.06, 0.1, 0.17, 0.07)); }
-    if (hs === 'bun') add(hd, sph, hair, M(0, 0.19, 0.08, 0.05, 0.05, 0.05));
-  }
-  if (o.hat === 'cap'){ const c = o.hatColor ?? 0xf2c14e; add(hd, sph, c, M(0, 0.16, 0.01, 0.11, 0.075, 0.118)); add(hd, cyl(0.075, 0.075, 0.012), c, M(0, 0.152, -0.105, 1, 1, 0.95)); add(hd, sph, c, M(0, 0.152, -0.12, 0.085, 0.008, 0.06)); }
-  if (o.hat === 'peci') add(hd, cg('peci', () => new THREE.CylinderGeometry(0.098, 0.106, 0.085, 14)), o.hatColor ?? 0x22222a, M(0, 0.195, 0.008));
-  if (o.hat === 'caping') add(hd, cg('caping', () => new THREE.ConeGeometry(0.33, 0.16, 16)), 0xd9c27a, M(0, 0.25, 0));
-  if (o.hat === 'fedora'){ add(hd, cg('fedB', () => new THREE.CylinderGeometry(0.17, 0.17, 0.01, 16)), o.hatColor ?? 0x4a3f36, M(0, 0.18, 0)); add(hd, cg('fedT', () => new THREE.CylinderGeometry(0.085, 0.1, 0.1, 14)), o.hatColor ?? 0x4a3f36, M(0, 0.23, 0)); }
-  if (o.glasses){ for (const s of [-1, 1]) add(hd, cg('lens', () => new THREE.TorusGeometry(0.022, 0.004, 4, 10)), 0x222222, M(s * 0.036, 0.118, -0.107)); }
-  // lengan
-  for (const s of ['L', 'R']){
-    add('ua' + s, sph, torsoC, M(0, 0, 0, 0.055, 0.055, 0.055));
-    add('ua' + s, cyl(0.047, 0.04, 0.28), o.sleeves === 'long' ? torsoC : shirt, M(0, -0.14, 0));
-    if (o.sleeves !== 'long') add('ua' + s, cyl(0.039, 0.036, 0.12), skin, M(0, -0.22, 0));
-    add('fa' + s, sph, sleeveC, M(0, 0, 0, 0.04, 0.04, 0.04));
-    add('fa' + s, cyl(0.038, 0.03, 0.25), sleeveC, M(0, -0.125, 0));
-    add('hand' + s, sph, skin, M(0, -0.06, -0.005, 0.034, 0.068, 0.022));
-    add('hand' + s, sph, skin, M(s === 'L' ? -0.025 : 0.025, -0.03, -0.015, 0.012, 0.03, 0.012, 0, 0, s === 'L' ? 0.4 : -0.4));
-    // kaki
-    add('th' + s, sph, pants, M(0, 0, 0, 0.075, 0.075, 0.075));
-    add('th' + s, cyl(0.072, 0.056, 0.43), pants, M(0, -0.215, 0));
-    add('sh' + s, sph, pants, M(0, 0, 0, 0.056, 0.056, 0.056));
-    add('sh' + s, cyl(0.055, 0.04, 0.42), pants, M(0, -0.21, 0));
-    add('ft' + s, sph, shoes, M(0, -0.025, -0.045, 0.05, 0.042, 0.115));
-    add('ft' + s, sph, mixHex(shoes, 0xffffff, 0.55), M(0, -0.06, -0.045, 0.052, 0.012, 0.118));
-  }
-  if (o.skirt){ add('hips', cg('skirt', () => new THREE.CylinderGeometry(0.15, 0.27, 0.62, 16, 1, true)), o.skirt, M(0, -0.27, 0)); }
-  if (o.apron) add('chest', sph, o.apron, M(0, -0.12, -0.08, 0.13, 0.22, 0.03));
-  if (o.bag){   // tas selempang kurir
-    add('chest', cg('strap', () => new THREE.TorusGeometry(0.2, 0.012, 4, 20)), o.bag, M(0, 0.0, 0, 0.9, 1.25, 0.62, 0, 0, 0.55));
-    add('hips', cg('bagBox', () => new THREE.BoxGeometry(0.3, 0.24, 0.1)), o.bag, M(0.16, 0.02, 0.12));
-    add('hips', cg('bagFlap', () => new THREE.BoxGeometry(0.31, 0.1, 0.11)), mixHex(o.bag, 0xf2c14e, 0.5), M(0.16, 0.1, 0.12));
-  }
-  if (o.backpack){ add('chest', cg('bp', () => new THREE.BoxGeometry(0.28, 0.34, 0.13)), o.backpack, M(0, 0.03, 0.175)); }
-  if (o.courierPack){   // tas punggung kurir: badan tas, tutup, kantong depan, tali bahu & tali dada — semua di luar badan
-    const c = o.courierPack, dk = mixHex(c, 0x2a2420, 0.45), lt = mixHex(c, 0xffffff, 0.25);
-    const rbox = cg('rbox', () => new THREE.BoxGeometry(1, 1, 1));
-    add('chest', rbox, c, M(0, 0.05, 0.19, 0.32, 0.4, 0.15));             // badan tas
-    add('chest', rbox, dk, M(0, 0.24, 0.19, 0.33, 0.05, 0.16));           // tutup atas
-    add('chest', rbox, lt, M(0, -0.03, 0.275, 0.24, 0.16, 0.035));        // kantong depan
-    add('chest', rbox, 0xf4efe4, M(0, 0.0, 0.295, 0.1, 0.05, 0.006));     // label kurir
-    for (const sx of [-1, 1]){
-      add('chest', rbox, dk, M(sx * 0.17, 0.02, 0.19, 0.02, 0.3, 0.1));    // kantong samping
-      add('chest', rbox, dk, M(sx * 0.085, 0.215, 0.02, 0.045, 0.02, 0.27)); // tali di atas bahu
-      add('chest', rbox, dk, M(sx * 0.085, 0.06, -0.122, 0.045, 0.3, 0.018, 0.08)); // tali di dada
-    }
-    add('chest', rbox, dk, M(0, 0.06, -0.128, 0.17, 0.025, 0.012));       // tali dada melintang
-  }
-  const geo = mergeGeometries(parts, false);
-  parts.forEach((g) => g.dispose());
-  geo.computeVertexNormals();
-  const mesh = new THREE.SkinnedMesh(geo, CHAR_MAT);
-  mesh.add(bones.root); mesh.bind(new THREE.Skeleton(list));
-  mesh.castShadow = true; mesh.frustumCulled = false;
-  const pivot = new THREE.Group(); pivot.position.y = 0.93; mesh.position.y = -0.93; pivot.add(mesh);
-  const group = new THREE.Group(); group.add(pivot);
-  const rig = { group, pivot, mesh, b: bones, phase: Math.random() * 6, speed: 0, mode: 'idle', t: Math.random() * 10, air: 0, vy: 0, flip: 0, land: 0, lean: 0, look: 0 };
-  group.userData.rig = rig;
-  return rig;
-}
-
-/* ---------- IK 2 tulang di bidang sagital (untuk pedal & pijakan) ---------- */
-const L_TH = 0.43, L_SH = 0.42;
-/** target (y, z) relatif sendi panggul, dalam kerangka lokal tokoh. Mengembalikan [paha, lutut]. */
-function legIK(ty, tz){
-  const d = clamp(Math.hypot(ty, tz), 0.25, L_TH + L_SH - 0.005);
-  const cosK = (L_TH * L_TH + L_SH * L_SH - d * d) / (2 * L_TH * L_SH);
-  const knee = Math.PI - Math.acos(clamp(cosK, -1, 1));
-  const alpha = Math.acos(clamp((L_TH * L_TH + d * d - L_SH * L_SH) / (2 * L_TH * d), -1, 1));
-  const beta = Math.atan2(-tz, -ty);
-  return [beta + alpha, knee];
-}
-
-/* ---------- IK lengan (bahu → siku → tangan) menuju titik di kerangka root tokoh ---------- */
-const L_UA = 0.28, L_FA = 0.31;
-const _ikM = new THREE.Matrix4(), _ikT = new V3(), _ikS = new V3();
-function armIK(rig, side, tx, ty, tz){
-  const b = rig.b, ua = b['ua' + side], fa = b['fa' + side];
-  // titik target (kerangka root) → kerangka dada (induk lengan atas)
-  b.root.updateMatrixWorld(true);
-  _ikT.set(tx, ty, tz).applyMatrix4(b.root.matrixWorld);
-  _ikM.copy(b.chest.matrixWorld).invert(); _ikT.applyMatrix4(_ikM).sub(ua.position);
-  const d = clamp(_ikT.length(), 0.18, L_UA + L_FA - 0.01);
-  const elbow = Math.PI - Math.acos(clamp((L_UA * L_UA + L_FA * L_FA - d * d) / (2 * L_UA * L_FA), -1, 1));
-  const alpha = Math.acos(clamp((L_UA * L_UA + d * d - L_FA * L_FA) / (2 * L_UA * d), -1, 1));
-  const yz = Math.hypot(_ikT.y, _ikT.z);
-  ua.rotation.set(Math.atan2(-_ikT.z, -_ikT.y) - alpha, 0, Math.atan2(_ikT.x, yz) + (side === 'L' ? 0.12 : -0.12));
-  fa.rotation.set(elbow, side === 'L' ? -0.25 : 0.25, 0);
-}
-
-/**
- * Animasikan rig. s = { speed (m/s), mode, dt, vy, crank, slope (rad, + menanjak), steer, pose, talk, wave, lookAt, kite }
- * Konvensi rotasi.x: tungkai/lengan + = ke depan; badan/kepala − = membungkuk ke depan, + = menengadah.
- */
-function animateHuman(rig, s){
-  const b = rig.b, dt = s.dt;
-  rig.t += dt;
-  const sp = s.speed ?? 0, slope = s.slope ?? 0;
-  const runK = clamp((sp - 2.4) / 2.4, 0, 1), sprintK = clamp((sp - 6.0) / 1.8, 0, 1), moveK = clamp(sp / 1.1, 0, 1);
-  for (const k of ['hips', 'spine', 'chest', 'neck', 'head', 'uaL', 'uaR', 'faL', 'faR', 'thL', 'thR', 'shL', 'shR', 'ftL', 'ftR', 'handL', 'handR']) b[k].rotation.set(0, 0, 0);
-  b.hips.position.set(0, 0.93, 0);
-  rig.pivot.rotation.set(0, 0, 0);
-  const breathe = Math.sin(rig.t * 1.7) * 0.015;
-  const mode = s.mode || 'ground';
-  rig.stepEvent = false;
-  if (mode === 'ground'){
-    // panjang langkah per siklus (2 langkah) naik dengan kecepatan → kadens terasa alami
-    const stride = lerp(1.32, 2.55, runK) + sprintK * 0.75;
-    const prev = rig.phase;
-    rig.phase += (sp / stride) * Math.PI * 2 * dt;
-    if (moveK > 0.2 && Math.floor(prev / Math.PI) !== Math.floor(rig.phase / Math.PI)) rig.stepEvent = true;   // kaki menapak
-    const ph = rig.phase;
-    // condong badan: makin cepat makin condong ke depan; menanjak lebih condong, menurun lebih tegak
-    const lean = -(0.04 * moveK + 0.13 * runK + 0.13 * sprintK) - clamp(slope, -0.4, 0.4) * 0.45;
-    const thA = (lerp(0.4, 0.7, runK) + 0.14 * sprintK) * moveK;
-    for (const [side, off, sg] of [['L', Math.PI, 1], ['R', 0, -1]]){
-      const p = ph + off;
-      const swing = Math.max(0, Math.cos(p + 0.55));                       // fase ayun
-      const th = thA * Math.sin(p) + (0.1 * runK + 0.1 * sprintK) * moveK - lean * 0.5;
-      const knee = 0.07 + (lerp(0.85, 1.9, runK) + 0.35 * sprintK) * moveK * Math.pow(swing, 1.6)
-                 + lerp(0.12, 0.32, runK) * moveK * Math.max(0, Math.sin(p - 1.75));   // redam saat menapak
-      b['th' + side].rotation.x = th; b['th' + side].rotation.z = sg * (0.025 + 0.02 * runK);
-      b['sh' + side].rotation.x = -knee;
-      b['ft' + side].rotation.x = -(th - knee) * 0.7 - 0.3 * Math.max(0, -Math.sin(p)) * moveK + 0.12 * runK * swing;
-      // lengan memompa berlawanan dengan kaki; siku makin menekuk saat berlari
-      const A = (lerp(0.3, 0.72, runK) + 0.3 * sprintK) * moveK;
-      b['ua' + side].rotation.x = -A * Math.sin(p) + 0.12 * runK - lean * 0.4;
-      b['ua' + side].rotation.z = sg * (0.07 + 0.03 * runK);
-      b['ua' + side].rotation.y = -sg * 0.12 * runK;
-      b['fa' + side].rotation.x = lerp(0.2, 1.5, runK) * Math.max(moveK, 0.35) + 0.3 * runK * Math.max(0, -Math.sin(p)) + 0.15 * sprintK;
-      b['fa' + side].rotation.y = sg * 0.2 * runK;
-    }
-    // naik-turun pinggul: jalan = terendah saat dua kaki menapak; lari = melayang di tengah langkah
-    const walkBob = 0.024 * -Math.cos(2 * ph), runBob = 0.06 * Math.abs(Math.sin(ph)) - 0.055 - 0.02 * sprintK;
-    b.hips.position.y = 0.93 + moveK * lerp(walkBob, runBob, runK);
-    b.hips.position.x = 0.022 * Math.sin(ph) * moveK * (1 - runK);
-    b.hips.rotation.y = (lerp(0.09, 0.15, runK) + 0.04 * sprintK) * Math.sin(ph) * moveK;
-    b.hips.rotation.z = 0.04 * Math.cos(ph) * moveK * (1 - 0.5 * runK);
-    b.hips.rotation.x = lean * 0.35;
-    b.spine.rotation.y = -(lerp(0.11, 0.2, runK) + 0.06 * sprintK) * Math.sin(ph) * moveK;
-    b.spine.rotation.x = lean * 0.45;
-    b.chest.rotation.x = breathe + lean * 0.2;
-    b.chest.rotation.z = -0.03 * Math.cos(ph) * moveK;
-    b.head.rotation.x = -lean * 0.75 + 0.02 * runK * Math.sin(2 * ph);
-    b.head.rotation.y = (1 - moveK) * Math.sin(rig.t * 0.37) * 0.25 - b.spine.rotation.y * 0.6;
-    if (moveK < 0.05){   // gaya diam: tumpuan bergeser, lengan santai
-      const w = Math.sin(rig.t * 0.6) * 0.012;
-      b.hips.position.x = w; b.hips.rotation.z = w * 1.5;
-      b.uaL.rotation.set(0.02, 0, 0.08); b.uaR.rotation.set(0.02, 0, -0.08); b.faL.rotation.x = 0.15; b.faR.rotation.x = 0.15;
-    }
-    if (rig.land > 0){ rig.land -= dt; const k = Math.sin(clamp(rig.land / 0.22, 0, 1) * Math.PI); b.hips.position.y -= 0.12 * k; b.thL.rotation.x += 0.35 * k; b.thR.rotation.x += 0.35 * k; b.shL.rotation.x -= 0.7 * k; b.shR.rotation.x -= 0.7 * k; b.spine.rotation.x -= 0.2 * k; b.uaL.rotation.z += 0.3 * k; b.uaR.rotation.z -= 0.3 * k; }
-  } else if (mode === 'air'){
-    const up = clamp((s.vy ?? 0) / 7, -1, 1), tuck = rig.flip > 0 ? 1 : clamp(up, 0, 1);
-    const ext = clamp(-up, 0, 1);
-    for (const [side, sg, f] of [['L', 1, 1], ['R', -1, 0.6]]){
-      b['th' + side].rotation.x = lerp(0.25, 1.35, tuck) * f + 0.15 * ext;
-      b['sh' + side].rotation.x = -lerp(0.35, 1.9, tuck) * (0.6 + 0.4 * f) + 0.2 * ext;
-      b['ft' + side].rotation.x = 0.3 * tuck;
-      b['ua' + side].rotation.x = rig.flip > 0 ? 0.6 : lerp(-0.3, 2.4, clamp(up * 0.5 + 0.5, 0, 1)) * 0.8;
-      b['ua' + side].rotation.z = sg * lerp(0.25, 0.85, ext);
-      b['fa' + side].rotation.x = 0.4 + 0.6 * tuck;
-    }
-    b.spine.rotation.x = -(0.08 + 0.45 * (rig.flip > 0 ? 1 : 0));
-    b.head.rotation.x = 0.12 * up;
-    if (rig.flip > 0){ rig.flip = Math.max(0, rig.flip - dt / 0.62); rig.pivot.rotation.x = -(1 - rig.flip) * Math.PI * 2; }
-  } else if (mode === 'sit'){   // duduk bersila (lesehan)
-    b.hips.position.y = 0.2;
-    for (const [side, sg] of [['L', 1], ['R', -1]]){
-      b['th' + side].rotation.set(1.45, sg * 0.55, sg * 0.35);
-      b['sh' + side].rotation.x = -2.3; b['sh' + side].rotation.y = -sg * 0.6;
-      b['ft' + side].rotation.x = 0.4;
-    }
-    b.spine.rotation.x = -0.06; b.chest.rotation.x = breathe - 0.04;
-    if (s.typing){
-      for (const [side, sg] of [['L', 1], ['R', -1]]){
-        b['ua' + side].rotation.x = 0.55; b['ua' + side].rotation.z = sg * 0.12;
-        b['fa' + side].rotation.x = 1.25 + Math.sin(rig.t * 17 + (sg > 0 ? 0 : 1.7)) * 0.07;
-        b['fa' + side].rotation.y = -sg * 0.35;
-      }
-      b.head.rotation.x = -0.32 + Math.sin(rig.t * 0.5) * 0.04;
-    }
-  } else if (mode === 'bike' || mode === 'pedal' || mode === 'motor'){
-    const motor = mode === 'motor', seatDy = s.seatDy ?? (motor ? -0.08 : 0.02);
-    b.hips.position.y = 0.93 + seatDy;
-    // condong ke depan memegang setang; menanjak (sepeda) makin membungkuk
-    const lam = motor ? 0.2 : 0.44 + clamp(slope, 0, 0.3) * 0.6 + clamp(sp / 11, 0, 1) * 0.08;
-    b.hips.rotation.x = -lam * 0.45; b.spine.rotation.x = -lam * 0.4; b.chest.rotation.x = -lam * 0.15 + breathe * 0.5;
-    b.head.rotation.x = lam * 0.85 - 0.05;
-    b.head.rotation.y = clamp((s.steer ?? 0) * 0.25, -0.35, 0.35);
-    const hx = b.hips.rotation.x, hipY = 0.93 + seatDy - 0.03;
-    if (motor){
-      for (const [side, sg] of [['L', 1], ['R', -1]]){
-        // telapak di pijakan kaki (x ±0,23, y 0,29, z −0,04 kendaraan)
-        const [th, kn] = legIK(0.36 - hipY, -0.04 - (s.riderZ ?? 0.14));
-        b['th' + side].rotation.x = th - hx; b['th' + side].rotation.z = sg * 0.24; b['sh' + side].rotation.x = -kn; b['ft' + side].rotation.x = -(th - hx - kn) + 0.05;
-      }
-      b.spine.rotation.z = Math.sin(rig.t * 23) * 0.003 * (1 + sp * 0.05);   // getar mesin
-    } else {
-      const cr = s.crank ?? 0, bbY = s.bbY ?? 0.3, bbZ = (s.bbZ ?? -0.02) - (s.riderZ ?? 0.18);
-      for (const [side, off, sg] of [['L', 0, 1], ['R', Math.PI, -1]]){
-        const a = cr + off, py = bbY - hipY + Math.sin(a) * -0.17, pz = bbZ + Math.cos(a) * 0.17;
-        const [th, kn] = legIK(py, pz);
-        b['th' + side].rotation.x = th - hx; b['sh' + side].rotation.x = -kn; b['ft' + side].rotation.x = -(th - kn) * 0.55 + 0.15 * Math.sin(a);
-        b['th' + side].rotation.z = sg * 0.05;
-      }
-      b.hips.rotation.z = Math.sin(cr) * 0.035; b.hips.position.y += Math.abs(Math.cos(cr)) * 0.008;   // pinggul ikut ayunan kayuhan
-    }
-    const g = s.grip || (motor ? [0.28, 1.075, -0.5 - (s.riderZ ?? 0.14)] : [0.3, 1.03, -0.48 - (s.riderZ ?? 0.18)]);
-    armIK(rig, 'L', g[0], g[1], g[2]); armIK(rig, 'R', -g[0], g[1], g[2]);
-    rig.pivot.rotation.z = s.lean ?? 0;
-  } else if (mode === 'drive'){   // kusir delman / pengemudi duduk
-    b.hips.position.y = 0.93 + (s.seatDy ?? -0.4);
-    for (const [side, sg] of [['L', 1], ['R', -1]]){ b['th' + side].rotation.x = 1.45; b['sh' + side].rotation.x = -1.45; b['ua' + side].rotation.x = 0.7; b['ua' + side].rotation.z = sg * 0.1; b['fa' + side].rotation.x = 0.9; }
-    b.spine.rotation.x = -0.08 + Math.sin(rig.t * 3) * 0.02;
-  }
-  if (s.wave){ b.uaR.rotation.set(0, 0, -2.5); b.faR.rotation.set(0, 0, -0.4 + Math.sin(rig.t * 9) * 0.35); }
-  if (s.talk){   // gestur bicara: tangan bergerak, kepala mengangguk
-    const g = Math.sin(rig.t * 2.3), g2 = Math.sin(rig.t * 3.7 + 1);
-    b.uaL.rotation.x += 0.35 + 0.15 * g; b.faL.rotation.x += 0.9 + 0.3 * Math.max(0, g2); b.faL.rotation.y -= 0.4;
-    if (s.talk === 2){ b.uaR.rotation.x += 0.3 + 0.12 * g2; b.faR.rotation.x += 0.8 + 0.25 * Math.max(0, g); b.faR.rotation.y += 0.4; }
-    b.head.rotation.x += Math.sin(rig.t * 5) * 0.035; b.head.rotation.z = Math.sin(rig.t * 1.3) * 0.05;
-  }
-  if (s.cheer){ const k = Math.abs(Math.sin(rig.t * 7)); b.uaL.rotation.set(-0.2, 0, 2.6 - 0.2 * k); b.uaR.rotation.set(-0.2, 0, -2.6 + 0.2 * k); b.faL.rotation.set(0.3, 0, 0); b.faR.rotation.set(0.3, 0, 0); b.hips.position.y += 0.06 * k; b.head.rotation.x = 0.2; }
-  if (s.pose) applyPose(rig, s.pose);
-  if (s.lookAt != null) b.head.rotation.y = clamp(s.lookAt, -0.9, 0.9);
-  if (s.kite){ b.uaR.rotation.set(2.6, 0, -0.2); b.faR.rotation.x = 0.3; }
-}
-/** Pose foto (dipakai mode foto & selfie). */
-function applyPose(rig, pose){
-  const b = rig.b, t = rig.t;
-  switch (pose){
-    case 'peace':   // tangan kanan dekat wajah, dua jari (siluet), kepala miring
-      b.uaR.rotation.set(0.5, 0, -1.25); b.faR.rotation.set(1.9, 0.4, 0); b.handR.rotation.set(0, 0, -0.3);
-      b.uaL.rotation.set(0.05, 0, 0.18); b.faL.rotation.set(0.25, 0, 0);
-      b.head.rotation.z = 0.12; b.head.rotation.x = 0.06; b.hips.rotation.z = 0.04; break;
-    case 'keren':   // tangan bersedekap, sedikit menengadah
-      b.uaL.rotation.set(0.55, 0, 0.12); b.faL.rotation.set(1.55, -0.95, 0); b.uaR.rotation.set(0.6, 0, -0.12); b.faR.rotation.set(1.55, 0.95, 0);
-      b.head.rotation.x = 0.12; b.head.rotation.y = 0.25; b.hips.rotation.y = -0.2; break;
-    case 'lambai':  // melambai ceria
-      b.uaR.rotation.set(0, 0, -2.55); b.faR.rotation.set(0, 0, -0.3 + Math.sin(t * 9) * 0.35); b.head.rotation.z = -0.08; break;
-    case 'hore':    // dua tangan ke atas
-      b.uaL.rotation.set(-0.15, 0, 2.7); b.uaR.rotation.set(-0.15, 0, -2.7); b.faL.rotation.set(0.25, 0, 0); b.faR.rotation.set(0.25, 0, 0); b.head.rotation.x = 0.22; break;
-    case 'hormat':  // hormat ala anak sekolah
-      b.uaR.rotation.set(0.2, 0, -1.4); b.faR.rotation.set(2.2, 0.6, 0); b.head.rotation.x = 0.05; break;
-    case 'selfie':  // tangan kanan terjulur ke depan-atas memegang HP, tangan kiri peace
-      b.uaR.rotation.set(1.75, 0.2, -0.35); b.faR.rotation.set(0.35, 0, 0); b.handR.rotation.set(-1.1, 0, 0);
-      b.uaL.rotation.set(0.75, 0, 0.5); b.faL.rotation.set(2.25, -0.35, 0); b.handL.rotation.set(0, 0, 0.3);
-      b.head.rotation.z = -0.1; b.head.rotation.x = 0.1; b.head.rotation.y = -0.12; break;
-  }
-}
 
 /* =====================================================================
-   11. KENDARAAN: sepeda & motor kurir, lalu lintas (angkot, mobil, motor,
-       delman, becak), kereta uap berukuran nyata
+   10. KARAKTER — dipindah ke characters.ts (createCharacterSystem)
    ===================================================================== */
-const KIT_MAT = new THREE.MeshLambertMaterial({ vertexColors: true });
-/** Perakit mesh kecil (warna per-vertex, satu draw call). */
-class Kit {
-  constructor(){ this.p = []; this.n = []; this.c = []; }
-  add(t, m, color){
-    const N = new THREE.Matrix3().getNormalMatrix(m), c = new THREE.Color(color), v = new V3(), nv = new V3();
-    for (let i = 0; i < t.p.length; i += 3){
-      v.set(t.p[i], t.p[i + 1], t.p[i + 2]).applyMatrix4(m); nv.set(t.n[i], t.n[i + 1], t.n[i + 2]).applyMatrix3(N).normalize();
-      this.p.push(v.x, v.y, v.z); this.n.push(nv.x, nv.y, nv.z); this.c.push(c.r, c.g, c.b);
-    }
-    return this;
-  }
-  M(x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0){ return new THREE.Matrix4().compose(new V3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new V3(sx, sy, sz)); }
-  box(w, h, d, c, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0){ return this.add(T.box(), this.M(x, y, z, w, h, d, rx, ry, rz), c); }
-  cyl(rt, rb, h, seg, c, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0){ return this.add(T.cyl(rt, rb, seg), this.M(x, y, z, 1, h, 1, rx, ry, rz), c); }
-  sph(r, c, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1){ return this.add(T.sph(12, 8), this.M(x, y, z, r * sx, r * sy, r * sz), c); }
-  torus(r, tube, c, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0){ return this.add(T.torus(r, tube, Math.PI * 2), this.M(x, y, z, 1, 1, 1, rx, ry, rz), c); }
-  /** Tabung lurus dari titik a ke b. */
-  tube(a, b, r, c){ const A = new V3(...a), Bv = new V3(...b), mid = A.clone().add(Bv).multiplyScalar(0.5), L = A.distanceTo(Bv);
-    const q = new THREE.Quaternion().setFromUnitVectors(AX_Y, Bv.clone().sub(A).normalize());
-    return this.add(T.cyl(r, r, 7), new THREE.Matrix4().compose(mid, q, new V3(1, L, 1)), c); }
-  /** Segitiga dengan normal bidang (low-poly bersegi). */
-  tri(a, b, c, color){
-    const e1 = new V3().subVectors(b, a), e2 = new V3().subVectors(c, a), n = e1.cross(e2).normalize(), col = new THREE.Color(color);
-    for (const v of [a, b, c]){ this.p.push(v.x, v.y, v.z); this.n.push(n.x, n.y, n.z); this.c.push(col.r, col.g, col.b); }
-    return this;
-  }
-  /**
-   * Loft low-poly: cincin elips di sepanjang lintasan titik (bidang simetri x = 0).
-   * secs: [[x, y, z, rx, ry, warna?], ...]; sisi = jumlah segi cincin; caps menutup ujung.
-   */
-  loft(secs, color, sides = 7, caps = true){
-    const rings = [];
-    for (let i = 0; i < secs.length; i++){
-      const [x, y, z, rx, ry] = secs[i], c = new V3(x, y, z);
-      const a = new V3(...secs[Math.max(0, i - 1)].slice(0, 3)), b = new V3(...secs[Math.min(secs.length - 1, i + 1)].slice(0, 3));
-      const t = b.sub(a).normalize(), X = new V3(1, 0, 0), Y = new V3().crossVectors(t, X).normalize();
-      if (Y.y < 0 && Math.abs(t.y) < 0.95) Y.negate();
-      const ring = [];
-      for (let k = 0; k < sides; k++){ const ang = (k / sides) * Math.PI * 2 + Math.PI / sides; ring.push(c.clone().addScaledVector(X, Math.cos(ang) * rx).addScaledVector(Y, Math.sin(ang) * ry)); }
-      rings.push({ ring, c, col: secs[i][5] ?? color });
-    }
-    for (let i = 0; i < rings.length - 1; i++){
-      const A = rings[i].ring, Bn = rings[i + 1].ring, col = rings[i + 1].col;
-      for (let k = 0; k < sides; k++){ const k2 = (k + 1) % sides; this.tri(A[k], Bn[k], Bn[k2], col); this.tri(A[k], Bn[k2], A[k2], col); }
-    }
-    if (caps){
-      const f = rings[0], l = rings[rings.length - 1];
-      for (let k = 0; k < sides; k++){ const k2 = (k + 1) % sides; this.tri(f.c, f.ring[k2], f.ring[k], f.col); this.tri(l.c, l.ring[k], l.ring[k2], l.col); }
-    }
-    return this;
-  }
-  mesh(mat = KIT_MAT, shadow = true){
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
-    const m = new THREE.Mesh(g, mat); m.castShadow = shadow; m.receiveShadow = true; return m;
-  }
-}
-/** Roda: ban + pelek + jari-jari (berputar pada sumbu X lokal). */
-function wheelMesh(r, tire = 0x1e1e22, rim = 0xc9ccd2, spokes = 10, width = 0.05){
-  const k = new Kit(); k.torus(r - width * 0.8, width, tire, 0, 0, 0, 0, Math.PI / 2, 0);
-  k.torus(r - width * 2, width * 0.35, rim, 0, 0, 0, 0, Math.PI / 2, 0);
-  for (let i = 0; i < spokes; i++){ const a = i / spokes * Math.PI * 2; k.tube([0, 0, 0], [0, Math.cos(a) * (r - width * 2), Math.sin(a) * (r - width * 2)], 0.006, rim); }
-  k.cyl(0.035, 0.035, 0.1, 8, rim, 0, 0, 0, 0, 0, Math.PI / 2);
-  return k.mesh();
-}
+const Characters = createCharacterSystem({ V3, pick })
+const { makeHuman, animateHuman, applyPose } = Characters
 
-/* ---------- Sepeda kurir ---------- */
-function makeBicycle(color = 0x2f8f83){
-  const g = new THREE.Group(), k = new Kit();
-  const rw = [0, 0.34, 0.52], fw = [0, 0.34, -0.55], bb = [0, 0.3, -0.02], seat = [0, 0.93, 0.18], head = [0, 0.86, -0.42];
-  k.tube(rw, bb, 0.018, color); k.tube(bb, seat, 0.02, color); k.tube(seat, rw, 0.015, color); k.tube(bb, head, 0.024, color);
-  k.tube([0, 0.84, 0.15], head, 0.02, color); k.tube(head, fw, 0.018, 0x9aa0a8);
-  k.box(0.14, 0.05, 0.26, 0x2a2a2e, 0, 0.96, 0.2); k.tube([0, 0.86, 0.17], [0, 0.95, 0.19], 0.012, 0x9aa0a8);
-  k.tube(head, [0, 1.02, -0.48], 0.016, 0x9aa0a8); k.box(0.58, 0.025, 0.025, 0x2a2a2e, 0, 1.03, -0.48);
-  for (const s of [-1, 1]) k.box(0.1, 0.04, 0.04, 0x3a3a3e, s * 0.3, 1.03, -0.48);
-  // keranjang depan (barang antaran)
-  k.box(0.36, 0.22, 0.28, 0xb8925e, 0, 0.92, -0.72); k.box(0.38, 0.03, 0.3, 0x9c7a4c, 0, 1.03, -0.72);
-  k.box(0.3, 0.04, 0.22, 0x4a3a32, 0, 0.62, 0.58); // rak belakang
-  const frame = k.mesh(); g.add(frame);
-  const wR = wheelMesh(0.34); wR.position.set(...rw); g.add(wR);
-  const wF = wheelMesh(0.34); wF.position.set(...fw); g.add(wF);
-  const crank = new THREE.Group(); crank.position.set(...bb); g.add(crank);
-  const ck = new Kit(); ck.torus(0.09, 0.012, 0x9aa0a8, 0, 0, 0, 0, Math.PI / 2, 0);
-  for (const s of [1, -1]){ ck.box(0.02, 0.17, 0.03, 0x9aa0a8, s * 0.07, -s * 0.085, 0); ck.box(0.1, 0.02, 0.06, 0x2a2a2e, s * 0.11, -s * 0.17, 0); }
-  crank.add(ck.mesh());
-  const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), new THREE.MeshBasicMaterial({ color: 0xfff2c8 })); lamp.position.set(0, 0.95, -0.56); g.add(lamp);
-  return { group: g, wheels: [wR, wF], crank, lamp, seatDy: 0.02 };
-}
-/* ---------- Motor bebek klasik (underbone): tameng kaki putih, bodi hitam, jok panjang, velg jari-jari ---------- */
-function makeMotorbike(color = 0x16181c, shield = 0xf1f0ea){
-  const g = new THREE.Group(), k = new Kit(), kf = new Kit();
-  const chrome = 0xc9ccd2, blk = 0x16181c, stripeA = pick([0xd23a2e, 0xe0b04a]), stripeB = pick([0x2fae7a, 0x3f8fd8]);
 
-  // --- Bagian kemudi (kf → ikut berbelok bersama setang & roda depan) ---
-  // garpu depan hitam & spakbor hitam membulat memeluk roda
-  for (const sx of [-1, 1]) kf.tube([sx * 0.075, 0.3, -0.66], [sx * 0.065, 0.98, -0.49], 0.026, blk);
-  const fen = []; for (const a of [12, 40, 68, 96, 124, 146]){ const r = a * Math.PI / 180; fen.push([0, 0.3 + 0.37 * Math.sin(r), -0.66 - 0.37 * Math.cos(r), 0.075, 0.035]); }
-  kf.loft(fen, blk, 8);
-  // kepala setang hitam melintang: lampu depan persegi di tengah, sein oranye terpadu di kiri-kanan
-  kf.box(0.2, 0.11, 0.16, blk, 0, 1.06, -0.5); kf.box(0.16, 0.03, 0.12, blk, 0, 1.125, -0.48);
-  // panel speedometer menghadap pengendara (+Z)
-  kf.box(0.14, 0.055, 0.012, 0x26323c, 0, 1.11, -0.412, -0.35);
-  kf.box(0.11, 0.032, 0.006, 0x67e8f9, 0, 1.112, -0.406, -0.35);
-  for (const sx of [-1, 1]){
-    kf.box(0.15, 0.07, 0.12, blk, sx * 0.17, 1.065, -0.49, 0, 0, sx * 0.1);
-    kf.box(0.07, 0.04, 0.02, 0xd98a3a, sx * 0.135, 1.055, -0.555, 0, 0, sx * 0.1);                       // sein
-    kf.box(0.03, 0.04, 0.02, 0xc8ccd2, sx * 0.09, 1.055, -0.556);                                       // bingkai sein
-    kf.cyl(0.021, 0.021, 0.12, 8, 0x1a1a1e, sx * 0.31, 1.07, -0.49, 0, 0, Math.PI / 2);                // grip
-    kf.box(0.13, 0.008, 0.02, 0xc9ccd2, sx * 0.29, 1.05, -0.53, 0, 0, sx * 0.08);                       // tuas rem
-    kf.tube([sx * 0.2, 1.1, -0.48], [sx * 0.27, 1.34, -0.47], 0.008, 0x2a2a2e);                         // tangkai spion
-    kf.box(0.14, 0.07, 0.02, 0x16181c, sx * 0.3, 1.37, -0.47);
-    kf.box(0.12, 0.055, 0.004, 0x9fb0c0, sx * 0.3, 1.37, -0.459);                                       // kaca spion menghadap pengendara (+Z)
-  }
-  kf.box(0.11, 0.075, 0.02, 0xeaf0f2, 0, 1.055, -0.585);                                                // kaca lampu depan
+/* =====================================================================
+   11. KENDARAAN — dipindah ke vehicles.ts (createVehicleSystem)
+   Dipanggil di sini (masih di dalam closure createParisWorld) supaya semua fungsi
+   dan variabel section 01-10 di atas bisa diteruskan sebagai konteks tanpa perlu
+   memisahkan sections tersebut juga. Lihat vehicles.ts untuk kode lengkapnya.
+   ===================================================================== */
+const Vehicles = createVehicleSystem({
+  V3, R, deg, ll, pick, rr, chance, AX_Y, T, B, planet, groundH, expmap, tangentFrame,
+  forwardAt, orient, nearestChunk, surfQuad, onGround, inOtherCarriage, addColCircle,
+  glowSprite, isMobile, Q, RAIL_LAT, STATION_LON, KF, ringLon, nRing, m2deg, segPoint,
+  makeSeg, projT, lerp, mixHex, animateHuman, makeHuman,
+})
+const {
+  Kit, wheelMesh, groundHFast,
+  makeBicycle, makeMotorbike, makeAngkot, makeCar, makeHorse, makeDelman, makeBecak, makeMotorTraffic,
+  setupTraffic, updateTraffic, setupTrain, updateTrain, buildRailway,
+} = Vehicles
 
-  // --- Bodi tetap (k → tidak ikut berputar saat belok) ---
-  // tulang tengah hitam + emblem polos
-  k.box(0.1, 0.4, 0.09, blk, 0, 0.8, -0.47); k.box(0.064, 0.13, 0.01, 0xe6e8ea, 0, 0.9, -0.517); k.box(0.064, 0.012, 0.012, 0x444448, 0, 0.94, -0.518);
-  // tameng kaki putih: dua panel tinggi membulat kiri-kanan + jembatan atas
-  for (const sx of [-1, 1]) k.loft([[sx * 0.15, 1.0, -0.5, 0.1, 0.07], [sx * 0.155, 0.86, -0.48, 0.105, 0.1], [sx * 0.16, 0.62, -0.44, 0.105, 0.12], [sx * 0.155, 0.44, -0.37, 0.1, 0.11], [sx * 0.14, 0.34, -0.3, 0.085, 0.07]], shield, 8);
-  k.box(0.26, 0.08, 0.12, shield, 0, 0.98, -0.45);
-  k.loft([[0, 0.34, -0.2, 0.11, 0.04], [0, 0.4, 0.02, 0.1, 0.05], [0, 0.52, 0.06, 0.1, 0.05]], color, 6);   // lantai/rangka tengah hitam
-  // rangka bawah (underbone), mesin, tutup magnet, karburator
-  k.tube([0, 0.95, -0.44], [0, 0.42, -0.05], 0.03, blk);
-  k.loft([[0, 0.3, -0.18, 0.12, 0.11], [0, 0.3, 0.0, 0.14, 0.13], [0, 0.32, 0.16, 0.12, 0.11]], 0xb8bcc2, 8);
-  k.loft([[0, 0.38, -0.12, 0.07, 0.07], [0, 0.46, -0.24, 0.065, 0.065]], 0x9aa0a8, 7);   // silinder miring ke depan
-  k.cyl(0.11, 0.11, 0.05, 14, 0xd2d5da, -0.15, 0.3, 0.0, 0, 0, Math.PI / 2);
-  // pijakan kaki (tanpa standar)
-  k.box(0.5, 0.03, 0.03, 0x3a3a3e, 0, 0.29, -0.04); for (const sx of [-1, 1]){ k.cyl(0.024, 0.024, 0.13, 8, 0x1a1a1e, sx * 0.235, 0.29, -0.04, 0, 0, Math.PI / 2); k.box(0.02, 0.06, 0.04, 0x9aa0a8, sx * 0.17, 0.27, -0.04); }   // pijakan kaki
-  // bodi tengah hitam + garis dekoratif generik
-  k.loft([[0, 0.6, -0.05, 0.1, 0.12], [0, 0.66, 0.15, 0.16, 0.14], [0, 0.7, 0.4, 0.16, 0.12], [0, 0.73, 0.6, 0.11, 0.07]], color, 8);
-  for (const sx of [-1, 1]){ k.box(0.01, 0.025, 0.42, stripeA, sx * 0.163, 0.68, 0.3, 0.06); k.box(0.01, 0.018, 0.4, stripeB, sx * 0.163, 0.645, 0.3, 0.06); }
-  // jok panjang
-  k.loft([[0, 0.8, -0.04, 0.1, 0.035], [0, 0.84, 0.08, 0.15, 0.05], [0, 0.85, 0.35, 0.15, 0.05], [0, 0.84, 0.58, 0.12, 0.045], [0, 0.82, 0.64, 0.08, 0.03]], 0x1c1c20, 8);
-  // behel, lampu belakang, spakbor & pelat belakang
-  k.tube([-0.12, 0.8, 0.45], [-0.1, 0.8, 0.7], 0.012, chrome); k.tube([0.12, 0.8, 0.45], [0.1, 0.8, 0.7], 0.012, chrome); k.tube([-0.1, 0.8, 0.7], [0.1, 0.8, 0.7], 0.012, chrome);
-  k.box(0.16, 0.06, 0.05, 0xd8443c, 0, 0.74, 0.7); for (const sx of [-1, 1]) k.box(0.04, 0.03, 0.04, 0xf2a23a, sx * 0.12, 0.72, 0.72);
-  k.loft([[0, 0.66, 0.62, 0.08, 0.025], [0, 0.6, 0.78, 0.075, 0.025], [0, 0.48, 0.86, 0.07, 0.025]], color, 6);
-  k.box(0.16, 0.1, 0.01, 0x222226, 0, 0.56, 0.84); k.box(0.14, 0.08, 0.012, 0xf4f1ea, 0, 0.56, 0.846);
-  // lengan ayun, tutup rantai, sok belakang krom, knalpot
-  k.tube([0.08, 0.3, 0.12], [0.08, 0.3, 0.52], 0.022, 0x9aa0a8); k.box(0.03, 0.08, 0.42, 0x2a2a2e, -0.09, 0.3, 0.32);
-  for (const sx of [-1, 1]){ k.tube([sx * 0.1, 0.33, 0.48], [sx * 0.12, 0.72, 0.52], 0.022, chrome); k.cyl(0.032, 0.032, 0.14, 8, 0x2a2a2e, sx * 0.115, 0.6, 0.51); }
-  k.tube([0.1, 0.24, -0.02], [0.16, 0.3, 0.3], 0.03, 0x3a3a3e); k.cyl(0.05, 0.045, 0.36, 10, chrome, 0.16, 0.32, 0.46, Math.PI / 2 - 0.12);
-  g.add(k.mesh());
-
-  const wR = wheelMesh(0.3, 0x1e1e22, chrome, 18, 0.055); wR.position.set(0, 0.3, 0.52); g.add(wR);
-  const wF = wheelMesh(0.3, 0x1e1e22, chrome, 18, 0.055); wF.position.set(0, 0.3, -0.66);
-  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.065, 0.01), new THREE.MeshBasicMaterial({ color: 0xfff2c8 })); lamp.position.set(0, 1.055, -0.597);
-
-  // pivot tepat di sumbu leher kemudi (z = -0.49)
-  const steer = new THREE.Group(); steer.position.set(0, 0, -0.49);
-  const steerIn = new THREE.Group(); steerIn.position.set(0, 0, 0.49);
-  steerIn.add(kf.mesh(), wF, lamp);
-  steer.add(steerIn);
-  g.add(steer);
-
-  return { group: g, wheels: [wR, wF], lamp, steer, seatDy: 0.02, riderZ: 0.14 };
-}
-/* ---------- Kendaraan lalu lintas ---------- */
-function makeAngkot(body, stripe){
-  const k = new Kit();
-  k.box(1.7, 1.55, 4.3, body, 0, 1.18, 0); k.box(1.72, 0.55, 2.9, 0x2f3a48, 0, 1.55, 0.45); k.box(1.5, 0.6, 0.06, 0x2f3a48, 0, 1.52, -2.16);
-  k.box(1.74, 0.24, 4.32, stripe, 0, 0.88, 0); k.box(1.4, 0.1, 2.6, stripe, 0, 2.0, 0.3);
-  k.box(0.06, 1.1, 0.9, 0x22252c, -0.86, 1.15, 0.95);
-  k.box(1.7, 0.22, 0.16, 0x9aa0a8, 0, 0.55, -2.2); k.box(1.7, 0.22, 0.16, 0x9aa0a8, 0, 0.55, 2.2);
-  for (const x of [-0.6, 0.6]) k.box(0.3, 0.16, 0.05, 0xfff2c8, x, 0.9, -2.17);
-  for (const x of [-0.65, 0.65]) k.box(0.22, 0.14, 0.05, 0xd84a3c, x, 0.9, 2.17);
-  for (const [x, z] of [[-0.8, -1.4], [0.8, -1.4], [-0.8, 1.4], [0.8, 1.4]]) k.cyl(0.36, 0.36, 0.26, 12, 0x1e1e22, x, 0.36, z, 0, 0, Math.PI / 2);
-  return k.mesh();
-}
-function makeCar(c){
-  const k = new Kit();
-  k.box(1.8, 0.7, 4.4, c, 0, 0.68, 0); k.box(1.66, 0.6, 2.4, c, 0, 1.3, 0.2); k.box(1.68, 0.5, 2.2, 0x2c3440, 0, 1.3, 0.2);
-  k.box(1.8, 0.16, 0.12, 0x9aa0a8, 0, 0.5, -2.2); k.box(1.8, 0.16, 0.12, 0x9aa0a8, 0, 0.5, 2.2);
-  for (const x of [-0.6, 0.6]){ k.box(0.32, 0.14, 0.05, 0xfff2c8, x, 0.78, -2.21); k.box(0.3, 0.12, 0.05, 0xd84a3c, x, 0.8, 2.21); }
-  for (const [x, z] of [[-0.82, -1.4], [0.82, -1.4], [-0.82, 1.4], [0.82, 1.4]]) k.cyl(0.34, 0.34, 0.24, 12, 0x1e1e22, x, 0.34, z, 0, 0, Math.PI / 2);
-  return k.mesh();
-}
-/** Kuda: kaki dapat dianimasikan. */
-/**
- * Kuda delman low-poly (bergaya model bersegi): badan berotot, leher melengkung, surai & ekor gelap,
- * kaus kaki putih, kuku gelap. Kaki berupa grup terpisah agar bisa melangkah.
- */
-function makeHorse(color = 0x9a6a44){
-  const g = new THREE.Group(), k = new Kit();
-  const dk = mixHex(color, 0x2a1a10, 0.28), lt = mixHex(color, 0xffe2c0, 0.16), mane = 0x1c1816, nose = 0x3a3634;
-  // badan: pantat → perut → dada (besar & berotot)
-  k.loft([[0, 1.36, 0.76, 0.1, 0.11], [0, 1.33, 0.66, 0.24, 0.27], [0, 1.33, 0.46, 0.3, 0.34, lt], [0, 1.26, 0.18, 0.3, 0.36],
-          [0, 1.24, -0.12, 0.3, 0.36, dk], [0, 1.28, -0.38, 0.27, 0.35], [0, 1.34, -0.56, 0.2, 0.3, lt], [0, 1.4, -0.66, 0.12, 0.18]], color, 8);
-  // leher tebal melengkung
-  k.loft([[0, 1.32, -0.44, 0.18, 0.32], [0, 1.54, -0.66, 0.15, 0.25, lt], [0, 1.74, -0.8, 0.12, 0.18], [0, 1.9, -0.9, 0.1, 0.14], [0, 1.97, -0.93, 0.085, 0.1]], color, 7, false);
-  // kepala panjang menunduk ±45°: dahi → pipi → moncong (ujung gelap), lubang hidung & rahang
-  k.loft([[0, 1.99, -0.9, 0.085, 0.1], [0, 1.93, -1.0, 0.105, 0.13, lt], [0, 1.83, -1.09, 0.1, 0.12], [0, 1.72, -1.17, 0.075, 0.09],
-          [0, 1.62, -1.24, 0.068, 0.08], [0, 1.56, -1.28, 0.066, 0.075, nose], [0, 1.52, -1.31, 0.05, 0.055, nose]], color, 8);
-  k.loft([[0, 1.84, -1.02, 0.07, 0.06, dk], [0, 1.7, -1.1, 0.06, 0.05, dk], [0, 1.6, -1.18, 0.045, 0.04, nose]], color, 6);   // rahang bawah
-  for (const s2 of [-1, 1]) k.box(0.02, 0.025, 0.03, 0x161414, s2 * 0.035, 1.56, -1.32, 0.7);                             // lubang hidung
-  for (const s2 of [-1, 1]){
-    k.loft([[s2 * 0.055, 2.02, -0.88, 0.032, 0.024], [s2 * 0.062, 2.12, -0.88, 0.021, 0.016], [s2 * 0.066, 2.2, -0.88, 0.004, 0.004]], color, 4);
-    k.box(0.014, 0.032, 0.042, 0x111111, s2 * 0.1, 1.9, -1.03, 0.6);
-  }
-  // surai di atas leher & poni
-  k.loft([[0, 2.04, -0.87, 0.03, 0.04], [0, 1.92, -0.79, 0.035, 0.06], [0, 1.74, -0.67, 0.036, 0.075], [0, 1.58, -0.52, 0.032, 0.065], [0, 1.52, -0.38, 0.02, 0.03]], mane, 5);
-  k.loft([[0, 2.0, -0.93, 0.05, 0.02], [0, 1.93, -0.99, 0.045, 0.02]], mane, 5);
-  // ekor
-  k.loft([[0, 1.4, 0.74, 0.05, 0.06], [0, 1.22, 0.84, 0.07, 0.07], [0, 0.96, 0.88, 0.08, 0.06], [0, 0.78, 0.86, 0.04, 0.03]], mane, 6);
-  // tali kekang & pelana delman (sederhana)
-  k.box(0.16, 0.025, 0.02, 0x3a2a20, 0, 1.63, -1.24, 0.75); k.box(0.2, 0.025, 0.02, 0x3a2a20, 0, 1.88, -1.06, 0.75);
-  k.box(0.64, 0.05, 0.46, 0x8a2a2a, 0, 1.63, 0.02); k.box(0.66, 0.34, 0.04, 0xd9b25a, 0, 1.42, -0.32);
-  g.add(k.mesh(HORSE_MAT));
-  // kaki: depan lurus, belakang dengan sendi hock
-  const legs = [];
-  for (const [x, z, hind] of [[-0.15, -0.44, 0], [0.15, -0.44, 0], [-0.15, 0.5, 1], [0.15, 0.5, 1]]){
-    const lg = new THREE.Group(); lg.position.set(x, 1.12, z); g.add(lg);
-    const lk = new Kit(), sock = 0xeeeae4, hoof = 0x4a3a2e;
-    if (!hind) lk.loft([[0, 0.12, 0, 0.13, 0.16], [0, -0.12, -0.02, 0.1, 0.12], [0, -0.22, -0.01, 0.07, 0.08], [0, -0.48, 0, 0.062, 0.07], [0, -0.56, 0, 0.05, 0.055],
-                         [0, -0.74, 0.01, 0.045, 0.05], [0, -0.8, 0.015, 0.055, 0.06, sock], [0, -0.9, 0.02, 0.05, 0.055, sock], [0, -0.98, 0.025, 0.052, 0.058, sock]], color, 6, false);
-    else lk.loft([[0, 0.16, -0.02, 0.14, 0.2], [0, -0.1, 0.04, 0.12, 0.17], [0, -0.32, 0.1, 0.08, 0.1], [0, -0.46, 0.13, 0.06, 0.075], [0, -0.56, 0.1, 0.05, 0.055],
-                   [0, -0.74, 0.05, 0.045, 0.05], [0, -0.8, 0.045, 0.055, 0.06, sock], [0, -0.9, 0.035, 0.05, 0.055, sock], [0, -0.98, 0.03, 0.052, 0.058, sock]], color, 6, false);
-    lk.loft([[0, -0.98, 0.025, 0.056, 0.062], [0, -1.07, 0.015, 0.07, 0.075]], hoof, 6);
-    lg.add(lk.mesh(HORSE_MAT)); legs.push(lg);
-  }
-  g.userData.legs = legs; return g;
-}
-const HORSE_MAT = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
-function makeDelman(canopy){
-  const g = new THREE.Group(), horse = makeHorse(pick([0x9a6a44, 0xa47650, 0x6e4a32, 0xc9a77e])); horse.position.z = -2.3; g.add(horse);
-  const k = new Kit();
-  k.box(1.5, 0.2, 1.8, 0x6e4a3a, 0, 1.0, 0.6); k.box(1.5, 0.55, 0.14, 0x9c6b48, 0, 1.38, 1.45); k.box(1.4, 0.14, 0.55, 0x9c6b48, 0, 1.2, -0.15);
-  for (const [x, z] of [[-0.72, -0.3], [0.72, -0.3], [-0.72, 1.45], [0.72, 1.45]]) k.box(0.06, 1.55, 0.06, 0x5a3e30, x, 1.95, z);
-  k.box(1.65, 0.08, 2.0, canopy, 0, 2.72, 0.6); k.box(1.68, 0.22, 0.06, 0xf2c14e, 0, 2.6, -0.4);
-  for (const s of [-1, 1]){ k.box(0.06, 0.06, 2.4, 0x9c6b48, s * 0.38, 1.05, -1.25); }
-  k.box(0.9, 0.06, 0.4, 0x6e4a3a, 0, 0.82, -0.62); for (const s of [-1, 1]) k.box(0.05, 0.2, 0.05, 0x5a3e30, s * 0.4, 0.92, -0.45);   // papan pijakan kusir
-  g.add(k.mesh());
-  const wl = wheelMesh(0.68, 0x3a2a22, 0xd9b25a, 12, 0.05); wl.position.set(-0.85, 0.68, 0.75); g.add(wl);
-  const wr = wheelMesh(0.68, 0x3a2a22, 0xd9b25a, 12, 0.05); wr.position.set(0.85, 0.68, 0.75); g.add(wr);
-  const driver = makeHuman({ hat: 'peci', shirt: pick([0x3f6e8a, 0xe8e2d6, 0x5f8f86]), sleeves: 'long' });
-  driver.group.position.set(0, 0, -0.12); g.add(driver.group);
-  g.userData.kind = 'delman';
-  return { group: g, wheels: [wl, wr], horse, riders: [{ rig: driver, mode: 'drive', seatDy: 0.32 }] };
-}
-function makeBecak(color){
-  const g = new THREE.Group(), k = new Kit();
-  k.box(1.1, 0.55, 0.8, color, 0, 0.82, -0.55); k.box(1.1, 0.7, 0.14, color, 0, 1.3, -0.15);
-  k.add(T.cylOpen(0.62, 10, Math.PI), k.M(0, 1.35, -0.4, 1, 1.15, 1, 0, 0, Math.PI / 2), 0xd8443c);
-  k.box(1.16, 0.1, 0.85, 0xf4f1ea, 0, 1.1, -0.55);
-  k.tube([0, 0.55, -0.2], [0, 0.7, 0.85], 0.03, 0x3a3a3e); k.tube([0, 0.7, 0.85], [0, 1.05, 0.88], 0.025, 0x3a3a3e); k.box(0.24, 0.06, 0.32, 0x2a2a2e, 0, 1.08, 0.88);
-  g.add(k.mesh());
-  const w1 = wheelMesh(0.32); w1.position.set(-0.6, 0.32, -0.6); g.add(w1);
-  const w2 = wheelMesh(0.32); w2.position.set(0.6, 0.32, -0.6); g.add(w2);
-  const w3 = wheelMesh(0.32); w3.position.set(0, 0.32, 1.05); g.add(w3);
-  const rider = makeHuman({ hat: 'caping', shirt: 0xf2f0e8 }); rider.group.position.set(0, 0, 0.86); g.add(rider.group);
-  return { group: g, wheels: [w1, w2, w3], riders: [{ rig: rider, mode: 'pedal', seatDy: 0.12, opts: { riderZ: 0.86, bbY: 0.42, bbZ: 0.45, grip: [0.32, 1.12, -0.5] } }] };
-}
-function makeMotorTraffic(){
-  const m = makeMotorbike(pick([0x16181c, 0x16181c, 0x2a3a6a, 0x6a1f22, 0x2c4a3a]), pick([0xf1f0ea, 0xf1f0ea, 0xd8d8d2, 0x16181c]));
-  const r = makeHuman({ hat: null, hairStyle: chance(0.4) ? 'hijab' : 'short', female: chance(0.4), jacket: pick([0x2f3a4a, 0x3d4a6b, 0x6a5d50, 0x7a6aa8]), sleeves: 'long' });
-  // helm
-  const helm = new THREE.Mesh(new THREE.SphereGeometry(0.135, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.62), new THREE.MeshLambertMaterial({ color: pick([0xf4f1ea, 0x2a2a2e, 0xd8443c, 0x3f6e8a]) }));
-  helm.position.set(0, 0.11, 0.01); r.b.head.add(helm);
-  r.group.position.set(0, 0, 0.14); m.group.add(r.group);
-  m.riders = [{ rig: r, mode: 'motor', seatDy: m.seatDy }];
-  return m;
-}
-
-/* ---------- Lalu lintas ---------- */
-const TRAFFIC = [];
-/** Kendaraan di jalan lingkar khatulistiwa: berputar pada sumbu Y. lane: offset lateral (m, + = utara). */
-function addRingVehicle(v, lane, startDeg, maxSpeed, len){
-  const pivot = new THREE.Group(); planet.add(pivot);
-  const eastbound = lane > 0, latL = m2deg(lane);
-  const d = ll(latL, 0);
-  orient(v.group, d, forwardAt(d, eastbound ? 90 : -90)); v.group.position.copy(d).multiplyScalar(R + 0.1); pivot.add(v.group);
-  pivot.rotation.y = deg(startDeg);
-  TRAFFIC.push({ kind: 'ring', v, pivot, dirSign: eastbound ? 1 : -1, lane, maxSpeed, speed: maxSpeed * 0.6, len, t: 0, honkT: 0, stopT: 0 });
-}
-/** Kendaraan di jalur polyline (loop kota). */
-function addPathVehicle(v, pts, offset, maxSpeed, len, start = 0){
-  planet.add(v.group);
-  const segs = []; let total = 0;
-  for (let i = 0; i < pts.length - 1; i++){ const s = makeSeg(pts[i], pts[i + 1]); segs.push({ s, l0: total }); total += s.len; }
-  TRAFFIC.push({ kind: 'path', v, segs, total, offset, dist: start * total, maxSpeed, speed: maxSpeed * 0.5, len, t: 0, honkT: 0, stopT: 0 });
-}
-function setupTraffic(){
-  const angkotCols = [[0x4fae8f, 0xf2d36b], [0x6fa8d8, 0xf4f1ea], [0xe8945a, 0xf6efe2], [0xd98aa8, 0xc9b6ef], [0xa8c86a, 0x4f8f6a], [0x8a7fc9, 0xf2d36b]];
-  angkotCols.forEach(([b, s], i) => addRingVehicle({ group: makeAngkot(b, s), wheels: [] }, i % 2 ? -4.4 : 4.4, i * 60 + 7, rr(8, 11), 4.6));
-  for (let i = 0; i < 5; i++) addRingVehicle({ group: makeCar(pick([0xe8e8ec, 0x2a2a2e, 0x9aa0a8, 0x7a2a2a, 0x2f4e8a, 0xd9cfc0])), wheels: [] }, i % 2 ? -4.4 : 4.4, i * 72 + 35, rr(9, 12), 4.6);
-  for (let i = 0; i < (isMobile ? 6 : 10); i++) addRingVehicle(makeMotorTraffic(), i % 2 ? -1.6 : 1.6, i * 36 + 15, rr(9, 13), 2.0);
-  addRingVehicle(makeDelman(0x4f8f6a), 1.6, 205, 3.2, 5.2);
-  addRingVehicle(makeDelman(0xd8443c), -1.6, 95, 3.0, 5.2);
-  addRingVehicle(makeBecak(0x6fa8d8), 1.6, 300, 2.4, 2.6);
-  addRingVehicle(makeBecak(0xf2c14e), -1.6, 250, 2.2, 2.6);
-  // loop Kota: Braga (searah ke selatan) → Asia Afrika → Banceuy → Perintis Kemerdekaan
-  const loop = [KF.at(0, 70), ringLon(KF, 0, nRing), ringLon(KF, -72, nRing), KF.at(-72, 70), KF.at(0, 70)];
-  addPathVehicle(makeMotorTraffic(), loop, 1.8, 7, 2, 0.05);
-  addPathVehicle(makeMotorTraffic(), loop, 1.8, 6.5, 2, 0.4);
-  addPathVehicle({ group: makeAngkot(0x4fae8f, 0xf2d36b), wheels: [] }, loop, 1.8, 7, 4.6, 0.7);
-  addPathVehicle(makeBecak(0xd98aa8), loop, 1.6, 2.3, 2.6, 0.25);
-  const loop2 = [KF.at(0, 12), KF.at(72, 12), ringLon(KF, 72, nRing), ringLon(KF, 0, nRing), KF.at(0, 12)];
-  addPathVehicle(makeMotorTraffic(), loop2, -1.8, 7, 2, 0.3);
-  addPathVehicle(makeDelman(0x3f6e8a), loop2, -1.8, 3, 5.2, 0.6);
-  for (const tv of TRAFFIC) if (tv.v.riders) for (const r of tv.v.riders) r.rig.mesh.castShadow = !isMobile;
-}
-const _tv = new V3(), _tw = new V3(), _tq = new THREE.Quaternion();
-const _tn = new V3();
-function updateTraffic(dt, playerPos, playing, npcWorldPos = []){
-  for (const a of TRAFFIC){
-    a.v.group.getWorldPosition(_tv);
-    const near = _tv.distanceToSquared(playerPos) < Q.npcRange * Q.npcRange;
-    const fwd = _tw.set(0, 0, -1).applyQuaternion(a.v.group.getWorldQuaternion(_tq));
-    const toP = playerPos.clone().sub(_tv);
-    const blockedP = playing && toP.length() < a.len + 3.5 && toP.dot(fwd) > 0.5 && Math.abs(toP.clone().cross(fwd).length()) < 2.4;
-    let blockedNpc = false;
-    const stopDist = a.len * 0.5 + 3.2;
-    for (let i = 0; i < npcWorldPos.length; i++){
-      _tn.copy(npcWorldPos[i]).sub(_tv);
-      const dSq = _tn.lengthSq(); if (dSq > stopDist * stopDist) continue;
-      const ahead = _tn.dot(fwd);
-      if (ahead > 0.2 && ahead < stopDist && Math.sqrt(Math.max(0, dSq - ahead * ahead)) < 1.95){ blockedNpc = true; break; }
-    }
-    let target = blockedP || blockedNpc ? 0 : a.maxSpeed;
-    // antre di belakang kendaraan lain di jalur yang sama
-    for (const b of TRAFFIC){
-      if (b === a || b.kind !== a.kind) continue;
-      let d;
-      if (a.kind === 'ring'){ if (b.dirSign !== a.dirSign || Math.abs(b.lane - a.lane) > 1.5) continue; d = (((b.pivot.rotation.y - a.pivot.rotation.y) * a.dirSign) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) * R; }
-      else { if (b.segs !== a.segs) continue; d = ((b.dist - a.dist) % a.total + a.total) % a.total; }
-      const gap = (a.len + b.len) / 2 + 1.5;
-      if (d < gap) target = 0; else if (d < gap + 6) target = Math.min(target, b.speed);
-    }
-    a.speed += (target - a.speed) * Math.min(1, dt * (target < a.speed ? 4 : 1.2));
-    if (a.kind === 'ring') a.pivot.rotation.y += a.dirSign * a.speed / R * dt;
-    else {
-      a.dist = (a.dist + a.speed * dt) % a.total;
-      let sg = a.segs[a.segs.length - 1]; for (const s of a.segs) if (a.dist >= s.l0 && a.dist < s.l0 + s.s.len){ sg = s; break; }
-      const t = (a.dist - sg.l0) / sg.s.len, p = segPoint(sg.s, t), fw = new V3().crossVectors(sg.s.n, p).normalize();
-      const left = new V3().crossVectors(p, fw).normalize(), q = expmap(p, left, a.offset);
-      a.v.group.position.copy(q).multiplyScalar(R + groundHFast(q) + 0.1);
-      const fq = projT(fw.clone(), q).normalize();
-      orient(a.v.group, q, fq);
-      a.pitch = lerp(a.pitch || 0, slopeAt(q, fq, a.len * 0.4), 1 - Math.exp(-6 * dt));
-      a.v.group.rotateX(a.pitch);
-    }
-    if (a.kind === 'ring' && near){   // ikuti naik-turun jalan
-      const up = planet.worldToLocal(_tv.clone()).normalize(), h = groundHFast(up);
-      a.v.group.position.setLength(R + h + 0.1);
-    }
-    a.t += dt * Math.max(0.2, a.speed);
-    if (!near) continue;
-    for (const w of a.v.wheels || []) w.rotation.x -= a.speed * dt / 0.34;
-    if (a.v.horse) a.v.horse.userData.legs.forEach((l, i) => { l.rotation.x = Math.sin(a.t * 3.2 + (i % 2 ? Math.PI : 0) + (i > 1 ? 1.2 : 0)) * 0.5 * Math.min(1, a.speed); });
-    if (a.v.riders) for (const r of a.v.riders) animateHuman(r.rig, Object.assign({ dt, mode: r.mode, seatDy: r.seatDy, crank: a.t * 2.5, lean: 0, speed: a.speed }, r.opts || {}));
-    if (blockedP && a.v.group.children.length){ a.stopT += dt; if (a.stopT > 1.2 && a.honkT <= 0){ a.honkT = 2; beep(392, 0.15, 'square', 0.03); beep(392, 0.15, 'square', 0.03, 0.22); } } else a.stopT = 0;
-    a.honkT -= dt;
-  }
-}
-/** Tinggi tanah cepat (dicache per sel 1 m) untuk benda bergerak. */
-const _ghCache = new Map();
-function groundHFast(d){
-  // interpolasi trilinear dari sel 1 m yang dicache: halus (tanpa anak tangga) tapi tetap murah
-  const px = d.x * R, py = d.y * R, pz = d.z * R;
-  const x0 = Math.floor(px), y0 = Math.floor(py), z0 = Math.floor(pz), fx = px - x0, fy = py - y0, fz = pz - z0;
-  let h = 0;
-  for (let i = 0; i < 8; i++){
-    const xi = x0 + (i & 1), yi = y0 + ((i >> 1) & 1), zi = z0 + ((i >> 2) & 1);
-    const w = ((i & 1) ? fx : 1 - fx) * (((i >> 1) & 1) ? fy : 1 - fy) * (((i >> 2) & 1) ? fz : 1 - fz);
-    if (w < 1e-6) continue;
-    const k = xi * 1e6 + yi * 1e3 + zi;
-    let c = _ghCache.get(k);
-    if (c === undefined){ _ghV.set(xi, yi, zi).normalize(); c = groundH(_ghV); if (_ghCache.size > 120000) _ghCache.clear(); _ghCache.set(k, c); }
-    h += w * c;
-  }
-  return h;
-}
-const _ghV = new V3();
-/** Kemiringan (rad) di arah fwd: + = menanjak. */
-function slopeAt(up, fwd, half = 0.8){
-  const a = expmap(up, fwd, half, _slA), b = expmap(up, fwd, -half, _slB);
-  return Math.atan2(groundHFast(a) - groundHFast(b), half * 2);
-}
-const _slA = new V3(), _slB = new V3();
-
-/* ---------- Kereta uap ---------- */
-const TRAIN = { pivot: null, cars: [], speed: 0, max: 9, dwell: 0, leaveT: 0, whistleT: 0, puffs: [], puffT: 0 };
-function makeLoco(){
-  const k = new Kit(), body = 0x2f4f45, trim = 0xd9b25a, red = 0xb8483c;
-  k.box(2.6, 0.6, 11.5, 0x222226, 0, 1.0, 0);
-  const boiler = 0.95; k.cyl(boiler, boiler, 6.4, 18, body, 0, 2.35, -1.6, Math.PI / 2);
-  for (const z of [-4.4, -2.6, -0.8, 1.0]) k.cyl(boiler + 0.04, boiler + 0.04, 0.12, 18, trim, 0, 2.35, z, Math.PI / 2);
-  k.cyl(0.32, 0.42, 1.3, 12, 0x222226, 0, 3.75, -4.1); k.cyl(0.55, 0.36, 0.3, 12, 0x222226, 0, 4.5, -4.1);
-  k.sph(0.42, trim, 0, 3.35, -1.8); k.sph(0.3, trim, 0, 3.3, 0.2);
-  k.box(2.7, 2.7, 3.0, body, 0, 2.75, 3.3); k.box(3.0, 0.2, 3.4, 0x222226, 0, 4.2, 3.3);
-  for (const s of [-1, 1]) k.box(0.06, 0.9, 1.2, 0xffe1b0, s * 1.36, 3.2, 3.2);
-  k.box(2.6, 1.2, 2.2, 0x3a3a3e, 0, 1.9, 6.1); k.box(2.4, 0.5, 2.0, 0x1a1a1e, 0, 2.6, 6.1);
-  k.box(2.6, 0.45, 0.25, red, 0, 1.2, -5.85);
-  k.add(T.cyl(0, 1.1, 4), k.M(0, 0.75, -6.3, 1.4, 0.9, 0.6, -Math.PI / 2, Math.PI / 4), 0x2a2a2e);
-  k.sph(0.35, 0xfff2c8, 0, 2.6, -4.95, 1, 1, 0.5);
-  for (const z of [-3.2, -1.4, 0.4]) for (const s of [-1, 1]) k.cyl(0.85, 0.85, 0.18, 18, red, s * 1.15, 0.85, z, 0, 0, Math.PI / 2);
-  for (const z of [4.6, 6.6]) for (const s of [-1, 1]) k.cyl(0.45, 0.45, 0.16, 14, 0x222226, s * 1.15, 0.5, z, 0, 0, Math.PI / 2);
-  const m = k.mesh(); m.userData.chimney = new V3(0, 4.9, -4.1); return m;
-}
-function makeCarriage(c, band){
-  const k = new Kit();
-  k.box(2.6, 0.5, 15.6, 0x222226, 0, 0.95, 0);
-  k.box(2.9, 2.7, 15.8, c, 0, 2.5, 0); k.box(2.94, 0.35, 15.84, band, 0, 1.55, 0);
-  k.add(T.cyl(1.55, 1.55, 16), k.M(0, 3.55, 0, 1, 15.9, 0.4, Math.PI / 2, 0, 0), 0x7d828a);
-  for (let z = -6.8; z <= 6.81; z += 1.35) for (const s of [-1, 1]) k.box(0.06, 0.9, 0.9, 0xffe1b0, s * 1.46, 2.75, z);
-  for (const z of [-5.5, 5.5]) for (const zz of [-0.8, 0.8]) for (const s of [-1, 1]) k.cyl(0.45, 0.45, 0.16, 14, 0x222226, s * 1.1, 0.5, z + zz, 0, 0, Math.PI / 2);
-  k.box(1.0, 2.2, 0.08, 0x5a4a3e, 0, 2.3, 7.92); k.box(1.0, 2.2, 0.08, 0x5a4a3e, 0, 2.3, -7.92);
-  return k.mesh();
-}
-function setupTrain(){
-  TRAIN.pivot = new THREE.Group(); planet.add(TRAIN.pivot);
-  const latR = R * Math.cos(deg(RAIL_LAT)), unitDeg = (len) => len / latR * 180 / Math.PI;
-  const loco = makeLoco(); let lonAt = 0;
-  const place = (m, lon) => { const d = ll(RAIL_LAT, lon); orient(m, d, forwardAt(d, 90)); m.position.copy(d).multiplyScalar(R + groundH(d) + 0.35); TRAIN.pivot.add(m); TRAIN.cars.push({ m, lon, len: m === loco ? 12 : 16 }); };
-  place(loco, 0); TRAIN.loco = loco;
-  lonAt = -unitDeg(6 + 8.6);
-  [[0xeee2c4, 0x3f6e5c], [0xd9e8de, 0x9e5440], [0xeee2c4, 0x3f6e8a]].forEach(([c, b]) => { place(makeCarriage(c, b), lonAt); lonAt -= unitDeg(16.6); });
-  TRAIN.stopAng = deg(STATION_LON + unitDeg(14));
-  TRAIN.pivot.rotation.y = TRAIN.stopAng - deg(80);
-  const tex = glowSprite();
-  for (let i = 0; i < 24; i++){ const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color: 0xe8e4de, transparent: true, opacity: 0, depthWrite: false })); s.visible = false; planet.add(s); TRAIN.puffs.push({ s, life: 0, up: new V3() }); }
-}
-function updateTrain(dt, playerPos, playing){
-  const T_ = TRAIN, latR = R * Math.cos(deg(RAIL_LAT));
-  const ang = ((T_.pivot.rotation.y % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  const diff = ((T_.stopAng - ang) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2), dist = diff * latR;
-  let target = T_.max; T_.leaveT -= dt;
-  if (T_.dwell > 0){ T_.dwell -= dt; target = 0; if (T_.dwell <= 0){ T_.leaveT = 5; T_.pivot.rotation.y += 0.002; beep(523, 0.5, 'sine', 0.05); beep(659, 0.6, 'sine', 0.04, 0.05); } }
-  else if (T_.leaveT <= 0){ target = Math.min(T_.max, Math.sqrt(2 * 0.8 * dist) + 0.2); if (dist < 0.15){ T_.dwell = 9; T_.speed = 0; } }
-  T_.loco.getWorldPosition(_tv);
-  const fwd = _tw.set(0, 0, -1).applyQuaternion(T_.loco.getWorldQuaternion(_tq)), toP = playerPos.clone().sub(_tv);
-  if (playing && toP.length() < 14 && toP.dot(fwd) > 1 && toP.clone().cross(fwd).length() < 2.5){ target = 0; T_.whistleT -= dt; if (T_.whistleT <= 0){ T_.whistleT = 3; beep(880, 0.4, 'sine', 0.04); beep(740, 0.5, 'sine', 0.04, 0.35); } }
-  T_.speed += (target - T_.speed) * Math.min(1, dt * (target < T_.speed ? 2.5 : 0.5));
-  if (T_.dwell <= 0) T_.pivot.rotation.y += T_.speed / latR * dt;
-  T_.puffT -= dt;
-  if (T_.puffT <= 0){
-    T_.puffT = T_.speed > 0.5 ? 0.14 : 0.5;
-    const p = T_.puffs[(T_.pi = (T_.pi || 0) + 1) % T_.puffs.length];
-    T_.loco.localToWorld(p.s.position.copy(T_.loco.userData.chimney)); planet.worldToLocal(p.s.position); p.up.copy(p.s.position).normalize(); p.life = 1; p.s.visible = true;
-  }
-  for (const p of T_.puffs){
-    if (!p.s.visible) continue;
-    p.life -= dt / 3.2; if (p.life <= 0){ p.s.visible = false; continue; }
-    p.s.position.addScaledVector(p.up, dt * 1.6);
-    const sz = 1.2 + (1 - p.life) * 4.5; p.s.scale.set(sz, sz, 1); p.s.material.opacity = p.life * 0.5;
-  }
-}
-/** Rel kereta: balas, bantalan, dua rel, dan perlintasan sebidang di persilangan jalan. */
-function buildRailway(){
-  const latR = R * Math.cos(deg(RAIL_LAT)), step = 1.0, n = Math.ceil(2 * Math.PI * latR / step);
-  for (let i = 0; i < n; i++){
-    const lon0 = i / n * 360, lon1 = (i + 1) / n * 360, a = ll(RAIL_LAT, lon0), b = ll(RAIL_LAT, lon1), ch = nearestChunk(a);
-    const nA = tangentFrame(a).north, nB = tangentFrame(b).north;
-    const q = (o0, o1, lift, col) => surfQuad(ch, onGround(expmap(a, nA, o0), lift), onGround(expmap(a, nA, o1), lift), onGround(expmap(b, nB, o1), lift), onGround(expmap(b, nB, o0), lift), col);
-    const roadHere = inOtherCarriage(a, null, 0.5);
-    if (!roadHere) q(-1.9, 1.9, 0.08, (i % 3) ? 0xa59d94 : 0x9b938a);
-    if (i % 1 === 0 && !roadHere){ B.begin(a, forwardAt(a, 0), groundH(a) + 0.1); B.box(2.3, 0.14, 0.26, 0x6e5444, 0, 0.07, 0); }
-    for (const s of [-0.54, 0.54]) q(s - 0.04, s + 0.04, roadHere ? 0.17 : 0.3, 0x8a8a92);
-  }
-  // perlintasan sebidang
-  for (const lon of [40, 120, 215, 330]){
-    const d = ll(RAIL_LAT, lon);
-    for (const sg of [-1, 1]){
-      const p = expmap(d, tangentFrame(d).north, sg * 6), pp = expmap(p, tangentFrame(p).east, sg * 5);
-      B.begin(pp, forwardAt(pp, 90), groundH(pp));
-      B.box(0.3, 1.2, 0.3, 0xf4f1ea, 0, 0.6, 0);
-      for (let i = 0; i < 6; i++) B.box(0.8, 0.12, 0.12, i % 2 ? 0xd8443c : 0xf4f1ea, 0, 1.1, -0.4 - i * 0.8);
-      B.box(0.5, 0.5, 0.1, 0xd8443c, 0, 2.0, 0.2); B.glowOn(); B.sph(0.12, 0xff6a4a, -0.12, 2.0, 0.12); B.sph(0.12, 0xff6a4a, 0.12, 2.0, 0.12); B.glowOff();
-      addColCircle(pp, 0.3, { h: 2 });
-    }
-  }
-}
 
 /* =====================================================================
    12. LANGIT, WAKTU, AWAN, COLOR GRADING
@@ -3115,31 +2356,40 @@ function updateTime(dt, focusUp, focusPos, camFwd){
 }
 return {
   planet, FOG, SKY, hemi, sun, TOD, KF, UF, AREAS, R,
-  groundHFast, walkSurface, resolveCollision, expmap, tangentFrame, V3, nearestChunk,
+  groundHFast, walkSurface, expmap,
+  resolveCollision(d, r, skipFn){
+    const p = resolveCollision(d, r, skipFn)
+    if (!COMPACT) return p
+    const dist = arcDist(p, CAMPUS_C)
+    if (dist <= CAMPUS_RADIUS) return p
+    const t = projT(p.clone(), CAMPUS_C).normalize()
+    return expmap(CAMPUS_C, t, CAMPUS_RADIUS)
+  }, tangentFrame, V3, nearestChunk,
   walkHeight, walkFloor, walkLiftAt, isVehicleRoad, onWalkway, colFree, segDist, roadHash, orient, projT,
   makeMotorbike, makeHuman, animateHuman, forwardAt,
   async build(progress){
     const tick = () => new Promise((r) => setTimeout(r, 0))
     progress(10, 'Memuat kampus UNIKOM…'); await tick()
     try { const buf = await loadAssetBuffer(); buildAsset(buf) } catch (e) { console.warn('Aset kampus gagal dimuat:', e) }
+    buildKebunKKN(kebunCtx, { tongkrongan: true })   // setelah aset kampus, agar lahannya dicari di tempat kosong
     progress(30, 'Menata gang dan rumah…'); await tick()
     generateKampung()
     progress(52, 'Menanam pohon…'); await tick()
     fillGreens()
     progress(65, 'Memasang rel dan jalan…'); await tick()
-    buildRailway(); buildRoads(); furnishRoads()
+    if (!COMPACT) buildRailway(); buildRoads(); furnishRoads()
     progress(80, 'Membentuk bukit…'); await tick()
     buildTerrain()
     progress(92, 'Menyalakan lampu…'); await tick()
     finalizeChunks()
-    setupClouds(); setupTraffic(); setupTrain()
+    setupClouds(); setupTraffic(); if (!COMPACT) setupTrain()
     progress(100, 'Siap')
   },
   step(dt, focusLocal, camFwd, groundPos, npcPos){
     const s = updateTime(dt, new V3(0, 1, 0), groundPos, camFwd)
     updateChunks(focusLocal)
     updateTraffic(dt, camera.position, true, npcPos || [])
-    updateTrain(dt, camera.position, true)
+    if (!COMPACT) updateTrain(dt, camera.position, true)
     updatePoolLights(focusLocal, s ? s.night : 0, dt)
     return s
   },
@@ -3202,7 +2452,7 @@ export function floorH(x: number, z: number): number {
 export function surfaceTop(x: number, z: number): number {
   if (!ready || !WORLD) return -Infinity
   localDirAt(x, z, _v)
-  const h = WORLD.walkSurface(_v, Infinity)
+  const h = WORLD.walkSurface(_v, WORLD.groundHFast(_v) + 1)   // jangan ambil atap/lantai atas
   const fl = WORLD.walkFloor(_v)
   return h === null ? Math.max(fl, WORLD.groundHFast(_v) - 0.5) : Math.max(h, fl)
 }
@@ -3296,338 +2546,13 @@ function mountUI(onTime: (m: string) => void, onRain: (on: boolean) => void) {
 }
 
 /* =====================================================================
-   GAMEPLAY: NPC misi, pejalan kaki (hanya di trotoar), motor parkir/tunggangan
-   Semua objek dunia dimasukkan ke WORLD.planet agar ikut berputar bersama planet.
+   GAMEPLAY (NPC misi, dialog, pejalan kaki, motor) — dipindah ke npcQuest.ts
+   Fungsinya dipanggil sebagai NpcQuest.spawnGameplay()/NpcQuest.updateGameplay()
+   di createUnikomTiles() di bawah. interactionAt/interact/isDialogOpen/resetGame/
+   createRideBike sudah di-re-export dari npcQuest.ts lewat baris `export { ... }`
+   di bagian atas file ini, jadi main.ts tidak perlu mengubah import-nya.
    ===================================================================== */
-interface NpcEntry {
-  id: string; name: string; role: string; lines: string[]; missionStep: number
-  rig: any; root: THREE.Object3D; dir: THREE.Vector3; h: number
-}
-interface WalkPoint { d: THREE.Vector3; h: number }
-interface WalkerEntry {
-  rig: any; root: THREE.Object3D; pts: WalkPoint[]; len: number; s: number; sign: 1 | -1; speed: number
-}
-type Interaction = { kind: 'talk' | 'mount' | 'dismount' | 'next'; label: string; key: string } | null
-type InteractResult = { action: 'none' | 'mount' | 'dismount' | 'dialog'; x?: number; z?: number; heading?: number }
 
-const GAME = {
-  ready: false,
-  npcs: [] as NpcEntry[],
-  walkers: [] as WalkerEntry[],
-  bike: null as any,
-  bikeHome: null as null | { dir: THREE.Vector3; h: number; yaw: number },
-  bikeParked: true,
-  mission: 0,
-  dialogOpen: false,
-  dialogLine: 0,
-  active: null as NpcEntry | null,
-  pool: [] as THREE.Vector3[],
-  dlg: null as HTMLDivElement | null,
-  hud: null as HTMLDivElement | null,
-}
-const _gw = new THREE.Vector3(), _gq = new THREE.Quaternion(), _gf = new THREE.Vector3()
-const _gUp = new THREE.Vector3(), _gDir = new THREE.Vector3(), _gT = new THREE.Vector3()
-
-function worldFlat(obj: THREE.Object3D) { obj.getWorldPosition(_gw); return _gw }
-const flatDist = (obj: THREE.Object3D, x: number, z: number) => { const p = worldFlat(obj); return Math.hypot(p.x - x, p.z - z) }
-
-/** Taruh objek di permukaan planet (koordinat lokal planet). forward = arah hadap (−Z lokal objek). */
-function placeOnPlanet(obj: THREE.Object3D, dir: THREE.Vector3, h: number, forward: THREE.Vector3) {
-  const W = WORLD
-  obj.position.copy(dir).multiplyScalar(R + h)
-  W.orient(obj, dir, forward)
-}
-
-/** Cari titik trotoar/plaza terdekat dari (e, n) pada frame F — tidak pernah di badan jalan. */
-function findWalkSpot(F: any, e: number, n: number, maxR = 14): THREE.Vector3 | null {
-  const W = WORLD
-  for (let r = 0; r <= maxR; r += 0.5) {
-    const steps = r === 0 ? 1 : Math.max(8, Math.round(r * 6))
-    for (let i = 0; i < steps; i++) {
-      const a = (i / steps) * Math.PI * 2
-      const d = F.at(e + Math.cos(a) * r, n + Math.sin(a) * r)
-      if (W.onWalkway(d)) return d
-    }
-  }
-  return null
-}
-
-/** Arah tangen dari d menuju badan jalan terdekat (untuk NPC yang menghadap jalan). null bila tak ada. */
-function towardRoad(d: THREE.Vector3): THREE.Vector3 | null {
-  const W = WORLD
-  const { east, north } = W.tangentFrame(d)
-  for (let dist = 1.5; dist <= 7; dist += 1) {
-    for (let k = 0; k < 8; k++) {
-      const a = (k / 8) * Math.PI * 2
-      const t = east.clone().multiplyScalar(Math.cos(a)).addScaledVector(north, Math.sin(a))
-      const p = W.expmap(d, t, dist)
-      if (W.isVehicleRoad(p, 0)) return t
-    }
-  }
-  return null
-}
-
-/**
- * Jalur pejalan kaki: titik tiap 0,5 m, HANYA yang lolos onWalkway (trotoar/plaza, ≥0,9 m dari badan jalan, bebas rintangan).
- * Mencoba beberapa pergeseran lateral dan memilih jalur terpanjang yang menyambung dari titik awal.
- */
-function buildWalkPath(F: any, e0: number, n0: number, axis: 'e' | 'n', half: number): WalkPoint[] | null {
-  const W = WORLD, step = 0.5
-  let best: THREE.Vector3[] | null = null
-  for (const lat of [0, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8, 2.4, -2.4]) {
-    const at = (off: number) => axis === 'e' ? F.at(e0 + off, n0 + lat) : F.at(e0 + lat, n0 + off)
-    if (!W.onWalkway(at(0))) continue
-    const neg: THREE.Vector3[] = [], pos: THREE.Vector3[] = []
-    for (let o = step; o <= half; o += step) { const d = at(-o); if (!W.onWalkway(d)) break; neg.push(d) }
-    for (let o = step; o <= half; o += step) { const d = at(o); if (!W.onWalkway(d)) break; pos.push(d) }
-    const line = [...neg.reverse(), at(0), ...pos]
-    if (!best || line.length > best.length) best = line
-  }
-  if (!best || best.length < 8) return null          // < 3,5 m: tidak layak untuk berjalan
-  return best.map((d) => ({ d, h: W.walkHeight(d) }))
-}
-
-function mountGameUI() {
-  for (const id of ['unikomDialog', 'unikomMission']) document.getElementById(id)?.remove()
-  const dlg = document.createElement('div')
-  dlg.id = 'unikomDialog'
-  Object.assign(dlg.style, {
-    position: 'fixed', left: '50%', transform: 'translateX(-50%)', bottom: isTouch ? '230px' : '120px',
-    width: 'min(520px, 92vw)', padding: '12px 16px', borderRadius: '14px', background: 'rgba(15,23,42,0.92)',
-    border: '1px solid rgba(56,189,248,0.45)', color: '#e2e8f0', font: '500 14px/1.45 system-ui, sans-serif',
-    zIndex: '46', display: 'none', cursor: 'pointer', touchAction: 'manipulation',
-  })
-  dlg.addEventListener('click', () => advanceDialog())
-  document.body.appendChild(dlg)
-  GAME.dlg = dlg
-  const hud = document.createElement('div')
-  hud.id = 'unikomMission'
-  Object.assign(hud.style, {
-    position: 'fixed', top: '58px', left: '16px', maxWidth: 'min(360px, 70vw)', padding: '8px 14px', borderRadius: '10px',
-    background: 'rgba(15,23,42,0.72)', color: '#e2e8f0', font: '500 12px/1.4 system-ui, sans-serif', zIndex: '35', pointerEvents: 'none',
-  })
-  document.body.appendChild(hud)
-  GAME.hud = hud
-  refreshMission()
-}
-
-function refreshMission() {
-  if (!GAME.hud) return
-  GAME.hud.textContent = GAME.mission === 0
-    ? 'Misi: Temui Pak Darto di trotoar Jl. Dipatiukur'
-    : GAME.mission === 1
-      ? 'Misi: Antarkan berkas ke Teh Rina di Jl. Braga (selatan Jl. Naripan)'
-      : 'Misi selesai — bebas jelajah Bandung'
-}
-
-function showDialog() {
-  const n = GAME.active
-  if (!n || !GAME.dlg) return
-  GAME.dlg.style.display = 'block'
-  GAME.dlg.innerHTML =
-    `<strong style="color:#38bdf8">${n.name}</strong> <span style="opacity:.7;font-size:12px">${n.role}</span>` +
-    `<div style="margin-top:6px">${n.lines[GAME.dialogLine]}</div>` +
-    `<div style="margin-top:8px;font-size:11px;opacity:.65">${isTouch ? 'Ketuk untuk lanjut' : 'Klik atau tekan E untuk lanjut'}</div>`
-}
-
-function closeDialog() {
-  GAME.dialogOpen = false
-  GAME.dialogLine = 0
-  GAME.active = null
-  if (GAME.dlg) GAME.dlg.style.display = 'none'
-}
-
-function advanceDialog() {
-  const n = GAME.active
-  if (!n) return closeDialog()
-  GAME.dialogLine++
-  if (GAME.dialogLine >= n.lines.length) {
-    if (n.missionStep === GAME.mission) { GAME.mission++; refreshMission() }
-    return closeDialog()
-  }
-  showDialog()
-}
-
-function nearestNpc(x: number, z: number, maxD: number) {
-  let best: NpcEntry | null = null, bd = maxD
-  for (const n of GAME.npcs) { const d = flatDist(n.root, x, z); if (d < bd) { bd = d; best = n } }
-  return { npc: best, dist: bd }
-}
-
-/** Apa yang bisa dilakukan pemain di (x, z) sekarang? Dipakai UI untuk menampilkan tombol aksi. */
-export function interactionAt(x: number, z: number, riding: boolean): Interaction {
-  if (!GAME.ready) return null
-  if (GAME.dialogOpen) {
-    if (GAME.active && flatDist(GAME.active.root, x, z) > 6.5) closeDialog()
-    else return { kind: 'next', label: 'Lanjut', key: 'E' }
-  }
-  if (riding) return { kind: 'dismount', label: 'Turun Motor', key: 'G' }
-  const bikeD = GAME.bikeParked && GAME.bike ? flatDist(GAME.bike, x, z) : Infinity
-  const { npc, dist } = nearestNpc(x, z, 3.4)
-  if (bikeD < 2.8 && bikeD <= dist) return { kind: 'mount', label: 'Naik Motor', key: 'G' }
-  if (npc) return { kind: 'talk', label: `Bicara: ${npc.name}`, key: 'E' }
-  return null
-}
-
-/** Parkir motor di titik datar (x, z) menghadap `facing` (konvensi walk.ts: maju = (−sin f, −cos f)). */
-function parkBike(x: number, z: number, facing: number) {
-  const W = WORLD, p = W.planet
-  const dir = localDirAt(x, z, new THREE.Vector3())
-  const h = W.walkHeight(dir)
-  _gf.set(-Math.sin(facing), 0, -Math.cos(facing)).applyQuaternion(_gq.copy(p.quaternion).invert())
-  placeOnPlanet(GAME.bike, dir, h, _gf)
-  GAME.bike.visible = true
-  GAME.bikeParked = true
-}
-
-/** Lakukan aksi interaksi. intent: 'talk' (E) | 'vehicle' (G) | 'any' (tombol layar). */
-export function interact(x: number, z: number, facing: number, riding: boolean, intent: 'any' | 'talk' | 'vehicle' = 'any'): InteractResult {
-  if (!GAME.ready) return { action: 'none' }
-  if (riding) {
-    if (intent === 'talk') return { action: 'none' }
-    // motor diparkir di sisi kiri pemain agar tidak bertumpuk dengan badannya
-    parkBike(x - Math.cos(facing) * 0.9, z + Math.sin(facing) * 0.9, facing)
-    return { action: 'dismount' }
-  }
-  if (GAME.dialogOpen) { if (intent !== 'vehicle') { advanceDialog(); return { action: 'dialog' } } }
-  const it = interactionAt(x, z, false)
-  if (!it) return { action: 'none' }
-  if (it.kind === 'mount' && intent !== 'talk') {
-    const b = GAME.bike
-    const p = worldFlat(b)
-    const bx = p.x, bz = p.z
-    b.getWorldQuaternion(_gq)
-    _gf.set(0, 0, -1).applyQuaternion(_gq)
-    b.visible = false
-    GAME.bikeParked = false
-    return { action: 'mount', x: bx, z: bz, heading: Math.atan2(-_gf.x, -_gf.z) }
-  }
-  if (it.kind === 'talk' && intent !== 'vehicle') {
-    const { npc } = nearestNpc(x, z, 3.4)
-    if (!npc) return { action: 'none' }
-    GAME.active = npc; GAME.dialogOpen = true; GAME.dialogLine = 0
-    showDialog()
-    return { action: 'dialog' }
-  }
-  return { action: 'none' }
-}
-
-export const isDialogOpen = () => GAME.dialogOpen
-
-/** Kembalikan misi & motor ke keadaan awal (dipanggil saat restart). */
-export function resetGame() {
-  if (!GAME.ready) return
-  closeDialog()
-  GAME.mission = 0
-  refreshMission()
-  const home = GAME.bikeHome
-  if (home && GAME.bike) {
-    placeOnPlanet(GAME.bike, home.dir, home.h, WORLD.forwardAt(home.dir, home.yaw))
-    GAME.bike.visible = true
-    GAME.bikeParked = true
-  }
-}
-
-/** Motor yang dikendarai pemain (mesh baru, tanpa pengendara). Null bila dunia belum siap. */
-export function createRideBike(): { group: THREE.Group; wheels: THREE.Object3D[] } | null {
-  if (!ready || !WORLD) return null
-  const m = WORLD.makeMotorbike(0xc4423c, 0xf1f0ea)
-  m.group.traverse((o: any) => { if (o.isMesh) { o.castShadow = !isMobile; o.receiveShadow = false } })
-  return { group: m.group, wheels: m.wheels }
-}
-
-function spawnGameplay() {
-  const W = WORLD, planet = W.planet
-  mountGameUI()
-  const castShadow = !isMobile
-
-  // ---- NPC misi: berdiri di trotoar (hasil snap ke onWalkway), menghadap jalan ----
-  const specs = [
-    { id: 'pak_darto', name: 'Pak Darto', role: 'Koordinator Kurir', F: W.UF, e: 20, n: -7.8, missionStep: 0,
-      opts: { hat: 'cap', shirt: 0x0f766e, pants: 0x1f2937 },
-      lines: ['Antarkan berkas kampus ini ke pos Braga di selatan Jl. Naripan.', 'Motor terparkir di trotoar dekat sini — tekan G atau tombol "Naik Motor".'] },
-    { id: 'teh_rina', name: 'Teh Rina', role: 'Penerima Dokumen Braga', F: W.KF, e: -6.8, n: -4, missionStep: 1,
-      opts: { hairStyle: 'hijab', female: true, shirt: 0xb91c1c, pants: 0x334155 },
-      lines: ['Terima kasih, berkas dari Dipatiukur sudah saya terima dengan aman!', 'Silakan lanjut keliling Bandung atau kembali ke Dipatiukur.'] },
-  ]
-  for (const sp of specs) {
-    const d = findWalkSpot(sp.F, sp.e, sp.n, 14)
-    if (!d) { console.warn('NPC', sp.id, 'tidak menemukan trotoar — dilewati'); continue }
-    const rig = W.makeHuman(sp.opts)
-    rig.mesh.castShadow = castShadow
-    const toward = towardRoad(d) ?? W.tangentFrame(d).north
-    const h = W.walkHeight(d)
-    placeOnPlanet(rig.group, d, h, toward)
-    planet.add(rig.group)
-    GAME.npcs.push({ id: sp.id, name: sp.name, role: sp.role, lines: sp.lines, missionStep: sp.missionStep, rig, root: rig.group, dir: d.clone(), h })
-  }
-
-  // ---- Pejalan kaki: jalur hanya di titik trotoar yang tervalidasi ----
-  const routes = [
-    { F: W.UF, e: 10, n: -7.8, axis: 'e', half: 13, speed: 1.45, shirt: 0x2563eb },
-    { F: W.UF, e: 26, n: 7.8, axis: 'e', half: 12, speed: 1.25, shirt: 0xd97706 },
-    { F: W.UF, e: -10, n: 7.8, axis: 'e', half: 11, speed: 1.55, shirt: 0x7c3aed },
-    { F: W.UF, e: 36, n: -7.8, axis: 'e', half: 10, speed: 1.3, shirt: 0x059669 },
-    { F: W.KF, e: -6.8, n: -10, axis: 'n', half: 13, speed: 1.2, shirt: 0xe11d48 },
-    { F: W.KF, e: 6.8, n: -10, axis: 'n', half: 13, speed: 1.35, shirt: 0x0891b2 },
-    { F: W.KF, e: -6.8, n: 34, axis: 'n', half: 13, speed: 1.15, shirt: 0x4f46e5 },
-    { F: W.KF, e: 6.8, n: 34, axis: 'n', half: 13, speed: 1.4, shirt: 0xca8a04 },
-  ] as const
-  routes.forEach((rt, i) => {
-    const pts = buildWalkPath(rt.F, rt.e, rt.n, rt.axis, rt.half)
-    if (!pts) { console.warn('Rute pejalan', i, 'tidak punya trotoar yang layak — dilewati'); return }
-    const rig = W.makeHuman({ shirt: rt.shirt, female: i % 3 === 1, hairStyle: i % 4 === 1 ? 'hijab' : i % 3 === 1 ? 'long' : 'short' })
-    rig.mesh.castShadow = castShadow
-    planet.add(rig.group)
-    GAME.walkers.push({ rig, root: rig.group, pts, len: (pts.length - 1) * 0.5, s: Math.random() * (pts.length - 1) * 0.5, sign: i % 2 ? -1 : 1, speed: rt.speed })
-  })
-
-  // ---- Motor parkir di trotoar Dipatiukur ----
-  const spot = findWalkSpot(W.UF, 23.8, -7.8, 16)
-  const bike = W.makeMotorbike(0xc4423c, 0xf1f0ea)
-  bike.group.traverse((o: any) => { if (o.isMesh) o.castShadow = castShadow })
-  GAME.bike = bike.group
-  planet.add(bike.group)
-  if (spot) {
-    const yaw = 90
-    GAME.bikeHome = { dir: spot.clone(), h: W.walkHeight(spot), yaw }
-    placeOnPlanet(bike.group, spot, GAME.bikeHome.h, W.forwardAt(spot, yaw))
-  } else {
-    console.warn('Tempat parkir motor tidak ditemukan di trotoar Dipatiukur')
-    bike.group.visible = false; GAME.bikeParked = false
-  }
-
-  const total = GAME.npcs.length + GAME.walkers.length
-  for (let i = 0; i < total; i++) GAME.pool.push(new THREE.Vector3())
-  GAME.ready = true
-}
-
-const _wp = new THREE.Vector3(), _wd = new THREE.Vector3(), _wf = new THREE.Vector3()
-/** Gerakkan pejalan kaki di jalurnya, animasikan yang dekat, dan kembalikan posisi dunia semua NPC (untuk rem lalu lintas). */
-function updateGameplay(dt: number, cam: THREE.Vector3): THREE.Vector3[] {
-  if (!GAME.ready) return GAME.pool
-  const W = WORLD, near2 = Q.npcRange * Q.npcRange
-  let k = 0
-  for (const n of GAME.npcs) {
-    n.root.getWorldPosition(GAME.pool[k++])
-    if (GAME.pool[k - 1].distanceToSquared(cam) < near2)
-      W.animateHuman(n.rig, { dt, mode: 'ground', speed: 0, talk: GAME.dialogOpen && GAME.active === n })
-  }
-  for (const w of GAME.walkers) {
-    w.s += w.sign * w.speed * dt
-    if (w.s >= w.len) { w.s = w.len; w.sign = -1 } else if (w.s <= 0) { w.s = 0; w.sign = 1 }
-    const f = w.s / 0.5, i = Math.min(w.pts.length - 2, Math.floor(f)), u = f - i
-    const a = w.pts[i], b = w.pts[i + 1]
-    _wd.copy(a.d).lerp(b.d, u).normalize()
-    const h = a.h + (b.h - a.h) * u
-    _wf.copy(b.d).sub(a.d).multiplyScalar(w.sign)
-    if (_wf.lengthSq() > 1e-12) placeOnPlanet(w.root, _wd, h, _wf)
-    else { w.root.position.copy(_wd).multiplyScalar(R + h) }
-    w.root.getWorldPosition(GAME.pool[k++])
-    if (GAME.pool[k - 1].distanceToSquared(cam) < near2) W.animateHuman(w.rig, { dt, mode: 'ground', speed: w.speed })
-  }
-  return GAME.pool
-}
 
 export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE.Group; tiles: null; update: () => void } {
   const group = new THREE.Group()
@@ -3699,7 +2624,8 @@ export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE
       WORLD.planet.position.set(camera.position.x, -R, camera.position.z)
       WORLD.planet.updateMatrixWorld(true)
       ready = true
-      spawnGameplay()
+      NpcQuest.setWorld(WORLD, true)
+      NpcQuest.spawnGameplay()
       ui.loc.textContent = 'Dipatiukur'
     } catch (err) {
       console.error('Gagal membangun dunia:', err)
@@ -3721,7 +2647,7 @@ export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE
     if (camFwd.lengthSq() < 1e-6) camFwd.set(0, 0, -1)
     camFwd.normalize()
     gp.set(camera.position.x, 0, camera.position.z)
-    const npcPos = updateGameplay(dt, camera.position)
+    const npcPos = NpcQuest.updateGameplay(dt, camera.position, camFwd)
     WORLD.step(dt, focus, camFwd, gp, npcPos)
 
     // jam & nama lokasi
@@ -3747,6 +2673,8 @@ export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE
   const dispose = () => {
     document.getElementById('unikomDialog')?.remove()
     document.getElementById('unikomMission')?.remove()
+    document.getElementById('unikomMap')?.remove()
+    document.getElementById('unikomArrow')?.remove()
     rgeo.dispose(); rmat.dispose(); rain.removeFromParent()
   }
   ;(group as any).userData.dispose = dispose

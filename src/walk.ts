@@ -5,10 +5,13 @@ import { transit } from './transit'
 import type { stationUI } from './ui'
 import type { createAvatar } from './avatar'
 import { chaseCamera } from './chase'
+import { jumpFx } from './jumpFx'
 import { StepCycle, paceScale, runSpeed, walkSpeed } from './steps'
 import { moveWorld, walkH, floorH, surfaceTop, resolveWorldCollision, interactionAt, interact, resetGame, createRideBike } from './unikomTiles'
 
 const { damp, clamp } = T.MathUtils
+// tinggi mata di atas kaki (meter)
+const EYE_HEIGHT = 1.55, CROUCH_DROP = 0.55, EYE_RIDE = 1.42
 const wrapAngle = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 const dampAngle = (cur: number, dst: number, lambda: number, dt: number) =>
   cur + wrapAngle(dst - cur) * (1 - Math.exp(-lambda * dt))
@@ -23,8 +26,10 @@ export function walker(
   canvas: HTMLCanvasElement,
   camera: T.PerspectiveCamera,
   ui: ReturnType<typeof stationUI>,
-  avatar?: ReturnType<typeof createAvatar>
+  avatar?: ReturnType<typeof createAvatar>,
+  scene?: T.Scene
 ) {
+  const fx3d = jumpFx(scene, camera)
   const chase = chaseCamera(canvas, camera)
   const cam = avatar?.cam
   const player = avatar?.root ?? new T.Object3D()
@@ -57,7 +62,7 @@ export function walker(
   // kokpit first person: ditaruh di Scene (bukan kamera) agar motor tetap menapak jalan saat menengok ke atas
   let cockpit: T.Group | null = null, cockpitPivot: T.Group | null = null
   let cockpitBike: ReturnType<typeof createRideBike> = null
-  let sceneRoot: T.Scene | null = null
+  let sceneRoot: T.Scene | null = scene ?? null
   let rideLookYaw = 0, rideLookIdle = 0
   let baseFov: number | null = null
   const FP_BIKE_Z = -0.22 // posisi motor first-person: mendekati 0 = duduk makin maju, makin negatif = makin mundur
@@ -722,6 +727,7 @@ export function walker(
     } else {
       if (jumpBuf > 0 && (grounded || coyoteT > 0)) {
         jumpVel = JUMP_VEL
+        fx3d.takeoff(pos.x, footY, pos.y)
         grounded = false
         coyoteT = 0
         jumpBuf = 0
@@ -751,6 +757,7 @@ export function walker(
           grounded = true
           coyoteT = 0.12
           if (impact > 2.2) {
+            fx3d.land(pos.x, footY, pos.y, impact)
             const wet = transit.age.value > 0.5 ? T.MathUtils.smoothstep(waterMargin(pos.x, pos.y), 0, 0.21) : 0
             if (wet > 0) splash(pos.x, pos.y, t)
             audio.step(Math.min(impact, 4.5), Math.abs(pos.x) > 2.95, wet, 0.111)
@@ -774,6 +781,12 @@ export function walker(
     refreshPrompt(dt)
     const motion = (riding || !grounded) ? 0 : weight + 0.39 * steps.run
     const opacity = chase.update(dt, t, player, yaw, pitch, crouch, motion, steps.cycle, riding ? 0 : strafe, wrapAngle(yaw - aim))
+    const dip = fx3d.update(dt, !riding && !grounded)
+    // mode orang pertama: mata selalu dihitung dari kaki (footY), bukan dari tinggi lantai datar
+    if (!chase.streaming && chase.firstPerson && chase.blend === 0) {
+      const eye = riding ? EYE_RIDE : EYE_HEIGHT - crouch * CROUCH_DROP
+      camera.position.y = footY + eye + dip + Math.sin(steps.cycle * 2) * 0.025 * motion
+    }
     // kamera tidak boleh masuk ke bawah permukaan (dari bawah, tanah tak terlihat → dunia tampak "bolong")
     const top = surfaceTop(camera.position.x, camera.position.z)
     if (camera.position.y < top + 0.3) camera.position.y = top + 0.3

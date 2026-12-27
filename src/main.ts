@@ -57,7 +57,7 @@ async function boot() {
   if (toggleStats) toggleStats.onclick = () => ui.togglePerf()
   ui.syncPerf(showPerf)
 
-  const walk = walker(canvas, camera, ui, undefined)
+  const walk = walker(canvas, camera, ui, undefined, scene)
 
   function layout() {
     const vw = window.visualViewport?.width ?? innerWidth
