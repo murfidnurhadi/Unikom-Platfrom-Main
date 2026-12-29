@@ -14,18 +14,18 @@ const NAMA_JALAN = 'Jl. Tubagus Ismail Bawah'
 // Lahan kosong di sisi timur kampus (Jl. Tubagus Ismail Bawah): e = meter ke timur, n = meter ke utara
 const TE = 115, TN = 55
 
-/** tongkrongan = true → duplikat tertutup beratap seng di lahan kosong timur kampus. */
-export function buildKebunKKN(c, { tongkrongan = false } = {}) {
+/** buruansae = true → duplikat tertutup beratap seng di lahan kosong timur kampus. */
+export function buildKebunKKN(c, { buruansae = false } = {}) {
   const { B, UF, H0, makeOBB, addZonePad, occOBB, addColOBB, addArea, surfQuad, onGround, nearestChunk,
     signW, bush, flowerPot, treePalm, treeFrangi, R } = c
-  const [ce, cn] = tongkrongan ? [TE, TN] : [CE, CN]
+  const [ce, cn] = buruansae ? [TE, TN] : [CE, CN]
 
   const at = (x, n) => UF.at(ce + x, cn + n)
   const north = (x, n) => UF.fwd(ce + x, cn + n, 0)
   // di area aset kampus lantainya berada di ketinggian 0, jadi tanah tidak perlu diratakan lagi
-  const o = at(0, 0), h0 = tongkrongan ? 0.02 : H0(o)
-  if (!tongkrongan) addZonePad(makeOBB(o, north(0, 0), 13, 13), h0, 8)
-  const permukaan = tongkrongan ? (d, lift) => d.clone().multiplyScalar(R + h0 + lift) : onGround
+  const o = at(0, 0), h0 = buruansae ? 0.02 : H0(o)
+  if (!buruansae) addZonePad(makeOBB(o, north(0, 0), 13, 13), h0, 8)
+  const permukaan = buruansae ? (d, lift) => d.clone().multiplyScalar(R + h0 + lift) : onGround
   occOBB(o, north(0, 0), 12.6, 10.8, 'kebun')
   const solid = (x, n, hw, hd, h = 1) => addColOBB(at(x, n), north(x, n), hw, hd, { h })
 
@@ -191,13 +191,13 @@ export function buildKebunKKN(c, { tongkrongan = false } = {}) {
     for (const y of [0.5, 1.0]) box(ns ? 0.07 : len, 0.07, ns ? len : 0.07, 0xc9ab72, mx, y, mn)
     solid(mx, mn, ns ? 0.1 : len / 2, ns ? len / 2 : 0.1, 1.2)
   }
-  if (!tongkrongan) {
+  if (!buruansae) {
     fence(-12.2, -3, -12.2, 10.6); fence(12.2, -3, 12.2, 10.6); fence(-12.2, 10.6, 12.2, 10.6)
     addArea('Kebun KKN', 'Lele · ikan mas · ayam · kompos · maggot BSF', o, 15)
     return
   }
 
-  /* =============== Versi tongkrongan: tembok, rangka besi, atap seng =============== */
+  /* =============== Versi buruansae: tembok, rangka besi, atap seng =============== */
   const tembok = (x, n, w, d, col) => { box(w, 3.4, d, col, x, 1.7, n); solid(x, n, w / 2, d / 2, 3.4) }
   tembok(-12.4, 0, 0.3, 22, 0xb9b2a2)                    // kiri: tembok batu
   tembok(12.4, 0, 0.3, 22, 0x3f6f9a)                     // kanan: tembok biru
@@ -224,32 +224,35 @@ export function buildKebunKKN(c, { tongkrongan = false } = {}) {
   }
 
   /* ---------- Sudut nongkrong ---------- */
-  // meja karambol
+  // meja kayu biasa + 2 bangku kecil (utara & selatan)
   const KX = -3.2, KN = -7.4
-  for (const x of [-0.6, 0.6]) for (const n of [-0.6, 0.6]) box(0.09, 0.42, 0.09, 0x8a6a45, KX + x, 0.21, KN + n)
-  box(1.5, 0.1, 1.5, 0xd9b27a, KX, 0.47, KN)
-  for (const s of [-1, 1]) { box(1.6, 0.08, 0.1, 0x7a6a58, KX, 0.55, KN + s * 0.75); box(0.1, 0.08, 1.6, 0x7a6a58, KX + s * 0.75, 0.55, KN) }
-  cyl(0.18, 0.18, 0.01, 16, 0xa0522d, KX, 0.525, KN)
-  for (let i = 0; i < 12; i++) cyl(0.045, 0.045, 0.03, 8, i % 2 ? 0xf4f1ea : 0x3f8f55, KX + Math.cos(i * 2.1) * 0.4, 0.54, KN + Math.sin(i * 1.7) * 0.4)
-  solid(KX, KN, 0.8, 0.8, 0.6)
-  // orang duduk (sosok umum)
-  const duduk = (x, n, baju, a, y = 0) => {
-    B.push(x, y, -n, a)
-    for (const s of [-1, 1]) { B.box(0.16, 0.14, 0.5, 0x2f3440, s * 0.12, 0.3, -0.22); B.box(0.14, 0.3, 0.14, 0x2f3440, s * 0.12, 0.15, -0.44) }
-    B.box(0.46, 0.62, 0.28, baju, 0, 0.68, 0.04)
-    for (const s of [-1, 1]) B.box(0.11, 0.11, 0.46, baju, s * 0.29, 0.76, -0.14, 0, -0.35)
-    B.sph(0.17, 0xc68e68, 0, 1.16, 0, 1, 1.08, 1, 10, 7)
-    B.hemi(0.19, 0x1f1a18, 0, 1.19, 0.01, 0.95, 10)
-    B.pop()
+  for (const x of [-0.7, 0.7]) for (const n of [-0.35, 0.35])
+    box(0.08, 0.78, 0.08, 0x6e4f32, KX + x, 0.39, KN + n)
+  for (const s of [-1, 1]) {
+    box(1.4, 0.1, 0.05, 0x7a5636, KX, 0.73, KN + s * 0.35)
+    box(0.05, 0.1, 0.7, 0x7a5636, KX + s * 0.7, 0.73, KN)
   }
-  duduk(KX - 1.25, KN, 0x34404f, -Math.PI / 2); duduk(KX + 1.25, KN, 0x2563c4, Math.PI / 2)
-  // bangku kayu, talenan, dan baskom sayur
+  box(1.6, 0.06, 0.9, 0x9c6b48, KX, 0.81, KN)
+  cyl(0.045, 0.04, 0.1, 10, 0xf1f0ec, KX - 0.35, 0.89, KN - 0.1)
+  cyl(0.045, 0.04, 0.1, 10, 0xd8c3a5, KX + 0.32, 0.89, KN + 0.12)
+  solid(KX, KN, 0.8, 0.45, 0.84)
+
+  for (const s of [-1, 1]) {
+    const sn = KN + s * 0.62
+    box(0.4, 0.05, 0.4, 0x8a6a45, KX, 0.505, sn)
+    for (const sx of [-0.15, 0.15]) for (const sz of [-0.15, 0.15])
+      box(0.05, 0.48, 0.05, 0x6e4f32, KX + sx, 0.24, sn + sz)
+    solid(KX, sn, 0.2, 0.2, 0.53)
+  }
+
+  // bangku kayu, talenan, dan baskom sayur (NPC dipindah ke npcQuest.ts)
   box(2.4, 0.1, 0.6, 0x9c6b48, -5.8, 0.46, -9.6)
   for (const x of [-6.8, -4.8]) box(0.1, 0.42, 0.5, 0x7a5032, x, 0.21, -9.6)
-  duduk(-6.3, -9.65, 0xf1f0ec, Math.PI, 0.22)
+  solid(-5.8, -9.6, 1.2, 0.3, 0.52)
   cyl(0.28, 0.3, 0.2, 14, 0xc9a271, -5.4, 0.61, -9.6)
   cyl(0.5, 0.4, 0.26, 16, 0x3fae84, -5.3, 0.14, -8.8)
-  for (let i = 0; i < 14; i++) box(0.5, 0.025, 0.04, 0x7aa04c, -5.3 + ((i * 0.618) % 1 - 0.5) * 0.4, 0.29, -8.8 + ((i * 0.414) % 1 - 0.5) * 0.4, i * 1.3)
+  for (let i = 0; i < 14; i++)
+    box(0.5, 0.025, 0.04, 0x7aa04c, -5.3 + ((i * 0.618) % 1 - 0.5) * 0.4, 0.29, -8.8 + ((i * 0.414) % 1 - 0.5) * 0.4, i * 1.3)
   // kusen jendela kayu dan papan yang disandarkan di tembok depan
   for (const x of [-10.6, -9.2, -6.4]) {
     for (const s of [-1, 0, 1]) box(0.08, 2.0, 0.08, 0x9c6b48, x + s * 0.5, 1.1, -10.75)
@@ -258,6 +261,6 @@ export function buildKebunKKN(c, { tongkrongan = false } = {}) {
   for (let i = 0; i < 4; i++) box(0.38, 2.0, 0.07, i % 2 ? 0x6e4a32 : 0x7d563a, -8.35 + i * 0.4, 1.02, -10.76)
 
   label(NAMA_JALAN.toUpperCase(), 0, 3.7, -11.2)
-  label('TONGKRONGAN', -3.2, 2.4, -10.6)
-  addArea(NAMA_JALAN, 'Tongkrongan beratap · kebun · karambol', o, 15)
+  label('Buruan Sae', -3.2, 2.4, -10.6)
+  addArea(NAMA_JALAN, 'Buruan Sae · Ternak Lele · Ternak Ayam', o, 15)
 }

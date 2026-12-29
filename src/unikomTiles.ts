@@ -13,6 +13,8 @@ import { createCharacterSystem } from './characters'
 import { createVehicleSystem } from './vehicles'
 import * as NpcQuest from './npcQuest'
 import { buildKebunKKN } from './kebunKKN'
+import { smoothRig } from './kampusHidup'
+import { initKKN, updateKKN, room } from './kknStory'
 export { interactionAt, interact, isDialogOpen, resetGame, createRideBike } from './npcQuest'
 
 const ASSET_URL = ((import.meta as any).env?.BASE_URL ?? '/') + 'unikom/'
@@ -2185,7 +2187,8 @@ function updatePoolLights(focus, nightK, dt){
    10. KARAKTER — dipindah ke characters.ts (createCharacterSystem)
    ===================================================================== */
 const Characters = createCharacterSystem({ V3, pick })
-const { makeHuman, animateHuman, applyPose } = Characters
+const { animateHuman, applyPose } = Characters
+const makeHuman = (o?: any) => smoothRig(Characters.makeHuman(o))
 
 
 /* =====================================================================
@@ -2371,7 +2374,7 @@ return {
     const tick = () => new Promise((r) => setTimeout(r, 0))
     progress(10, 'Memuat kampus UNIKOM…'); await tick()
     try { const buf = await loadAssetBuffer(); buildAsset(buf) } catch (e) { console.warn('Aset kampus gagal dimuat:', e) }
-    buildKebunKKN(kebunCtx, { tongkrongan: true })   // setelah aset kampus, agar lahannya dicari di tempat kosong
+    buildKebunKKN(kebunCtx, { buruansae: true })   // setelah aset kampus, agar lahannya dicari di tempat kosong
     progress(30, 'Menata gang dan rumah…'); await tick()
     generateKampung()
     progress(52, 'Menanam pohon…'); await tick()
@@ -2419,6 +2422,7 @@ const _v = new THREE.Vector3()
 
 /** Tinggi tanah di bawah titik datar (x, z). Pemain berdiri di puncak planet, jadi cukup tinggi di arah fokus. */
 export function groundH(x: number, z: number): number {
+  if (room.active) return 0
   if (!ready || !WORLD) return 0
   return WORLD.groundHFast(localDirAt(x, z, _v))
 }
@@ -2436,6 +2440,7 @@ function localDirAt(x: number, z: number, out: THREE.Vector3) {
  * ref = tinggi kaki saat ini (agar bisa naik trotoar/undakan, tapi tidak lompat ke permukaan tak terjangkau).
  */
 export function walkH(x: number, z: number, ref?: number): number {
+  if (room.active) return 0
   if (!ready || !WORLD) return 0
   localDirAt(x, z, _v)
   return WORLD.walkHeight(_v, ref)
@@ -2443,6 +2448,7 @@ export function walkH(x: number, z: number, ref?: number): number {
 
 /** Pondasi dasar (batas bawah mutlak) di titik datar (x, z). -Infinity bila dunia belum siap. */
 export function floorH(x: number, z: number): number {
+  if (room.active) return 0
   if (!ready || !WORLD) return -Infinity
   localDirAt(x, z, _v)
   return WORLD.walkFloor(_v)
@@ -2450,6 +2456,7 @@ export function floorH(x: number, z: number): number {
 
 /** Permukaan tertinggi di (x, z) — dipakai untuk menjaga kamera tetap di atas tanah. -Infinity bila dunia belum siap. */
 export function surfaceTop(x: number, z: number): number {
+  if (room.active) return 0
   if (!ready || !WORLD) return -Infinity
   localDirAt(x, z, _v)
   const h = WORLD.walkSurface(_v, WORLD.groundHFast(_v) + 1)   // jangan ambil atap/lantai atas
@@ -2464,6 +2471,7 @@ export function moveWorld(x: number, z: number, fromCamera = false): void {
   if (!fromCamera) anchored = true
   if (!homeSet) { homeSet = true; aX = homeX = x; aZ = homeZ = z }
   if (!ready || !WORLD) { aX = x; aZ = z; return }
+  if (room.active) { aX = x; aZ = z; return }
   const p = WORLD.planet, dx = x - aX, dz = z - aZ
   aX = x; aZ = z
   if (Math.hypot(dx, dz) > 60) {                       // restart / teleport
@@ -2478,6 +2486,7 @@ export function moveWorld(x: number, z: number, fromCamera = false): void {
 
 /** Dorong posisi datar (x,z) keluar dari bangunan/pohon. Opsional dipakai main.ts. */
 export function resolveWorldCollision(pos: { x: number; z: number }, radius = 0.4): void {
+  if (room.active) return room.collide(pos, radius)
   if (!ready || !WORLD) return
   const p = WORLD.planet
   const dl = localDirAt(pos.x, pos.z, new THREE.Vector3())
@@ -2626,6 +2635,7 @@ export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE
       ready = true
       NpcQuest.setWorld(WORLD, true)
       NpcQuest.spawnGameplay()
+      initKKN(WORLD, group, camera, renderer)
       ui.loc.textContent = 'Dipatiukur'
     } catch (err) {
       console.error('Gagal membangun dunia:', err)
@@ -2649,10 +2659,12 @@ export function createUnikomTiles(camera: Camera, renderer: any): { group: THREE
     gp.set(camera.position.x, 0, camera.position.z)
     const npcPos = NpcQuest.updateGameplay(dt, camera.position, camFwd)
     WORLD.step(dt, focus, camFwd, gp, npcPos)
+    updateKKN(dt)
 
     // jam & nama lokasi
     const hr = WORLD.TOD.hour
     ui.clk.textContent = `${String(Math.floor(hr) % 24).padStart(2, '0')}:${String(Math.floor((hr % 1) * 60)).padStart(2, '0')}`
+    if (room.active) { ui.loc.textContent = room.name; lastName = '__'; return }
     locT -= dt
     if (locT <= 0) {
       locT = 0.3

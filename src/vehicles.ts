@@ -11,6 +11,7 @@
  * section 01-09 sekaligus.
  */
 import * as THREE from 'three'
+import { angkot, mobil, truk as trukDetail } from './kendaraan'
 
 /** Semua hal yang dibutuhkan vehicles.ts dari unikomTiles.ts (section 01-09, 10, konfigurasi). */
 export interface VehicleCtx {
@@ -227,25 +228,8 @@ function makeMotorbike(color = 0x16181c, shield = 0xf1f0ea){
   return { group: g, wheels: [wR, wF], lamp, steer, seatDy: 0.02, riderZ: 0.14 };
 }
 /* ---------- Kendaraan lalu lintas ---------- */
-function makeAngkot(body, stripe){
-  const k = new Kit();
-  k.box(1.7, 1.55, 4.3, body, 0, 1.18, 0); k.box(1.72, 0.55, 2.9, 0x2f3a48, 0, 1.55, 0.45); k.box(1.5, 0.6, 0.06, 0x2f3a48, 0, 1.52, -2.16);
-  k.box(1.74, 0.24, 4.32, stripe, 0, 0.88, 0); k.box(1.4, 0.1, 2.6, stripe, 0, 2.0, 0.3);
-  k.box(0.06, 1.1, 0.9, 0x22252c, -0.86, 1.15, 0.95);
-  k.box(1.7, 0.22, 0.16, 0x9aa0a8, 0, 0.55, -2.2); k.box(1.7, 0.22, 0.16, 0x9aa0a8, 0, 0.55, 2.2);
-  for (const x of [-0.6, 0.6]) k.box(0.3, 0.16, 0.05, 0xfff2c8, x, 0.9, -2.17);
-  for (const x of [-0.65, 0.65]) k.box(0.22, 0.14, 0.05, 0xd84a3c, x, 0.9, 2.17);
-  for (const [x, z] of [[-0.8, -1.4], [0.8, -1.4], [-0.8, 1.4], [0.8, 1.4]]) k.cyl(0.36, 0.36, 0.26, 12, 0x1e1e22, x, 0.36, z, 0, 0, Math.PI / 2);
-  return k.mesh();
-}
-function makeCar(c){
-  const k = new Kit();
-  k.box(1.8, 0.7, 4.4, c, 0, 0.68, 0); k.box(1.66, 0.6, 2.4, c, 0, 1.3, 0.2); k.box(1.68, 0.5, 2.2, 0x2c3440, 0, 1.3, 0.2);
-  k.box(1.8, 0.16, 0.12, 0x9aa0a8, 0, 0.5, -2.2); k.box(1.8, 0.16, 0.12, 0x9aa0a8, 0, 0.5, 2.2);
-  for (const x of [-0.6, 0.6]){ k.box(0.32, 0.14, 0.05, 0xfff2c8, x, 0.78, -2.21); k.box(0.3, 0.12, 0.05, 0xd84a3c, x, 0.8, 2.21); }
-  for (const [x, z] of [[-0.82, -1.4], [0.82, -1.4], [-0.82, 1.4], [0.82, 1.4]]) k.cyl(0.34, 0.34, 0.24, 12, 0x1e1e22, x, 0.34, z, 0, 0, Math.PI / 2);
-  return k.mesh();
-}
+function makeAngkot(body, stripe){ return angkot(body, stripe); }
+function makeCar(c){ return mobil(c); }
 /** Kuda: kaki dapat dianimasikan. */
 /**
  * Kuda delman low-poly (bergaya model bersegi): badan berotot, leher melengkung, surai & ekor gelap,
@@ -336,6 +320,7 @@ function makeMotorTraffic(){
 const TRAFFIC = [];
 /** Kendaraan di jalan lingkar khatulistiwa: berputar pada sumbu Y. lane: offset lateral (m, + = utara). */
 function addRingVehicle(v, lane, startDeg, maxSpeed, len){
+  if (!v.wheels?.length) v.wheels = v.group.userData.wheels || [];
   const pivot = new THREE.Group(); planet.add(pivot);
   const eastbound = lane > 0, latL = m2deg(lane);
   const d = ll(latL, 0);
@@ -345,6 +330,7 @@ function addRingVehicle(v, lane, startDeg, maxSpeed, len){
 }
 /** Kendaraan di jalur polyline (loop kota). */
 function addPathVehicle(v, pts, offset, maxSpeed, len, start = 0){
+  if (!v.wheels?.length) v.wheels = v.group.userData.wheels || [];
   planet.add(v.group);
   const segs = []; let total = 0;
   for (let i = 0; i < pts.length - 1; i++){ const s = makeSeg(pts[i], pts[i + 1]); segs.push({ s, l0: total }); total += s.len; }
@@ -355,6 +341,10 @@ function setupTraffic(){
   angkotCols.forEach(([b, s], i) => addRingVehicle({ group: makeAngkot(b, s), wheels: [] }, i % 2 ? -4.4 : 4.4, i * 60 + 7, rr(8, 11), 4.6));
   for (let i = 0; i < 5; i++) addRingVehicle({ group: makeCar(pick([0xe8e8ec, 0x2a2a2e, 0x9aa0a8, 0x7a2a2a, 0x2f4e8a, 0xd9cfc0])), wheels: [] }, i % 2 ? -4.4 : 4.4, i * 72 + 35, rr(9, 12), 4.6);
   for (let i = 0; i < (isMobile ? 6 : 10); i++) addRingVehicle(makeMotorTraffic(), i % 2 ? -1.6 : 1.6, i * 36 + 15, rr(9, 13), 2.0);
+  // truk sampah dan pikap sayur
+  const truk = (kabin, bak, tinggi) => ({ group: trukDetail(kabin, bak, tinggi), wheels: [] });
+  addRingVehicle(truk(0xf2c14e, 0x2e7d4f, 1.6), 4.4, 130, 7, 5);
+  addRingVehicle(truk(0x2f4e8a, 0x6d5844, 0.7), -4.4, 320, 8, 5);
   addRingVehicle(makeDelman(0x4f8f6a), 1.6, 205, 3.2, 5.2);
   addRingVehicle(makeDelman(0xd8443c), -1.6, 95, 3.0, 5.2);
   addRingVehicle(makeBecak(0x6fa8d8), 1.6, 300, 2.4, 2.6);
@@ -368,6 +358,11 @@ function setupTraffic(){
   const loop2 = [KF.at(0, 12), KF.at(72, 12), ringLon(KF, 72, nRing), ringLon(KF, 0, nRing), KF.at(0, 12)];
   addPathVehicle(makeMotorTraffic(), loop2, -1.8, 7, 2, 0.3);
   addPathVehicle(makeDelman(0x3f6e8a), loop2, -1.8, 3, 5.2, 0.6);
+  // sebar rata per jalur agar tidak ada kendaraan yang muncul saling menembus
+  for (const lane of [-4.4, -1.6, 1.6, 4.4]){
+    const list = TRAFFIC.filter((t) => t.kind === 'ring' && t.lane === lane);
+    list.forEach((t, i) => { t.pivot.rotation.y = deg(i * 360 / list.length + lane * 3) });
+  }
   for (const tv of TRAFFIC) if (tv.v.riders) for (const r of tv.v.riders) r.rig.mesh.castShadow = !isMobile;
 }
 const _tv = new V3(), _tw = new V3(), _tq = new THREE.Quaternion();

@@ -180,7 +180,7 @@ function mountGameUI() {
 const CLUES: Record<string, string[]> = {
   bu_imas: ['Sisa sayur dan nasi dari warung saya paling berat. Semuanya masuk satu kresek dengan plastik.', 'Kalau sudah tercampur, susah diolah lagi.'],
   kang_ujang: ['Gerobak saya penuh terus, padahal jatah angkut ke TPA terbatas.', 'Kalau dipilah dari rumah, yang harus diangkut jauh lebih sedikit.'],
-  rani: ['Anak kos sering pesan makanan. Gelas plastik dan styrofoam menumpuk.', 'Jujur, kami belum tahu mana yang masih bisa didaur ulang.'],
+  asep: ['Anak kos sering pesan makanan. Gelas plastik dan styrofoam menumpuk.', 'Jujur, kami belum tahu mana yang masih bisa didaur ulang.'],
 }
 const CATS = ['Organik', 'Anorganik (daur ulang)', 'Residu', 'B3 (berbahaya)']
 const ITEMS: [string, number, string][] = [
@@ -210,9 +210,9 @@ function pileLeft() {
 /** NPC yang punya tugas saat ini (diberi tanda kuning). */
 function isTarget(id: string) {
   switch (GAME.stage) {
-    case 0: case 5: return id === 'pak_darto'
+    case 0: case 5: return id === 'pak_toto'
     case 1: return id in CLUES && !GAME.clues.has(id)
-    case 2: return id === 'teh_rina'
+    case 2: return id === 'yuda'
     case 3: return id === 'kang_ujang'
     case 4: return id in WARGA && !GAME.persuaded.has(id)
     default: return false
@@ -225,12 +225,12 @@ function refreshMission() {
   for (const n of GAME.npcs) n.marker.visible = isTarget(n.id)
   if (!GAME.hud) return
   const text = [
-    'KKN hari pertama: temui Pak Darto di Jl. Dipatiukur',
-    `Survei kampung belakang kampus (${GAME.clues.size}/3): Bu Imas, Kang Ujang (di Kebun KKN), Rani`,
-    'Pilah sampah bersama Teh Rina di tongkrongan Jl. Tubagus Ismail Bawah',
+    'KKN hari pertama: temui Pak Toto di Jl. Dipatiukur',
+    `Survei kampung belakang kampus (${GAME.clues.size}/3): Bu Imas, Kang Ujang (di Kebun KKN), Asep`,
+    'Pilah sampah bersama Pak Yuda di Jl. Tubagus Ismail Bawah',
     'Belajar membuat kompos dengan Kang Ujang di Kebun KKN (utara Gg. KKN 1)',
     `Ajak warga (${GAME.persuaded.size}/5)`,
-    'Lapor ke Pak Darto',
+    'Lapor ke Pak Toto',
     'KKN selesai! Kampung belakang kampus bersih',
   ][GAME.stage]
   GAME.hud.textContent = `Misi: ${text}\nTumpukan sampah: ${left}%`
@@ -241,7 +241,7 @@ function talkTo(n: NpcEntry): { steps: Step[]; done?: () => void } {
   const say = (...t: string[]): Step[] => t.map((text) => ({ text }))
   if (!isTarget(n.id)) return { steps: say(GAME.stage >= 6 ? 'Gangnya enak dilewati sekarang. Jangan berhenti memilah, ya.' : 'Cek petunjuk misi, lalu cari orang yang bertanda kuning.') }
   if (GAME.stage === 0) return {
-    steps: say('Per 23 Desember 2026, Sekda Jawa Barat menyatakan TPA Sarimukti sudah penuh.', 'Bandung Raya disebut "lampu kuning" darurat sampah. Tumpukan di dekat kampus kita juga makin tinggi.', 'Program KKN-mu di kampung belakang kampus. Lewat gang di ujung Dipatiukur, lalu tanyai Bu Imas, Kang Ujang, dan Rani.'),
+    steps: say('Per 23 Desember 2026, Sekda Jawa Barat menyatakan TPA Sarimukti sudah penuh.', 'Bandung Raya disebut "lampu kuning" darurat sampah. Tumpukan di dekat kampus kita juga makin tinggi.', 'Program KKN-mu di kampung belakang kampus. Lewat gang di ujung Dipatiukur, lalu tanyai Bu Imas, Kang Ujang, dan Pak Asep.'),
     done: () => { GAME.stage = 1 },
   }
   if (GAME.stage === 1) return { steps: say(...CLUES[n.id]), done: () => { GAME.clues.add(n.id); if (GAME.clues.size === 3) GAME.stage = 2 } }
@@ -276,6 +276,7 @@ function talkTo(n: NpcEntry): { steps: Step[]; done?: () => void } {
 }
 
 /** Benar bila dialog sedang menunggu pemain memilih jawaban. */
+export const activeNpcId = () => (GAME.dialogOpen ? GAME.active?.id : null)
 const choosing = () => !GAME.feedback && !!GAME.steps[GAME.dialogLine]?.options
 
 function showDialog() {
@@ -294,7 +295,7 @@ function showDialog() {
   })
   const hint = document.createElement('div')
   Object.assign(hint.style, { marginTop: '8px', fontSize: '11px', opacity: '.65' })
-  hint.textContent = choosing() ? (isTouch ? 'Ketuk jawaban' : 'Klik jawaban atau tekan angkanya') : (isTouch ? 'Ketuk untuk lanjut' : 'Klik atau tekan E untuk lanjut')
+  hint.textContent = choosing() ? (isTouch ? 'Ketuk jawaban' : 'Klik jawaban atau tekan angkanya') : (isTouch ? 'Ketuk untuk lanjut' : 'Klik atau tekan F untuk lanjut')
   GAME.dlg.appendChild(hint)
 }
 
@@ -730,11 +731,11 @@ export function spawnGameplay() {
 
   // ---- NPC misi: semua di area kampus UNIKOM, menghadap jalan ----
   const specs: [string, string, string, number, number, any][] = [
-    ['pak_darto', 'Pak Darto', 'Dosen Pembimbing KKN', 20, -7.8, { hat: 'cap', shirt: 0x0f766e, pants: 0x1f2937 }],
+    ['pak_toto', 'Pak Toto', 'Ketua RT 01 Lebak Gede', 20, -7.8, { hat: 'cap', shirt: 0x0f766e, pants: 0x1f2937 }],
     ['bu_imas', 'Bu Imas', 'Pemilik Warung', 24, 76, { female: true, hairStyle: 'hijab', shirt: 0xb45309 }],
     ['kang_ujang', 'Kang Ujang', 'Petugas Kebersihan', -41, 83.2, { hat: 'cap', shirt: 0xea580c }],
-    ['rani', 'Rani', 'Anak Kos', -50, 101, { female: true, hairStyle: 'long', shirt: 0x7c3aed }],
-    ['teh_rina', 'Teh Rina', 'Pengurus Bank Sampah', 114, 46.5, { female: true, hairStyle: 'hijab', shirt: 0x15803d }],
+    ['asep', 'Asep', 'Petugas Gaslah', -50, 101, { hat: 'cap', shirt: 0x0f766e, pants: 0x1f2937 }],
+    ['yuda', 'Yuda', 'Pengurus Bank Sampah', 114, 46.5, { hat: 'cap', shirt: 0x0f766e, pants: 0x1f2937 }],
     ['warga1', 'Pak Asep', 'Warga', -100, 76, { shirt: 0x1d4ed8 }],
     ['warga2', 'Bu Euis', 'Warga', 55, 76, { female: true, hairStyle: 'hijab', shirt: 0xbe185d }],
     ['warga3', 'Kang Deni', 'Warga', 100, 101, { shirt: 0x4d7c0f }],
@@ -745,15 +746,15 @@ export function spawnGameplay() {
   const beamGeo = new THREE.CylinderGeometry(0.12, 0.12, 13, 8, 1, true)
   const beamMat = new THREE.MeshBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.35, depthWrite: false })
   for (const [id, name, role, e, n, opts] of specs) {
-    // n > 67 = gang belakang kampus; Teh Rina berdiri di dalam tongkrongan
-    const diTitik = n > 67 || id === 'teh_rina'
+    // n > 67 = gang belakang kampus; Pak Yuda berdiri di dalam area Buruan SAE
+    const diTitik = n > 67 || id === 'yuda'
     const d = diTitik ? W.UF.at(e, n) : findWalkSpot(W.UF, e, n, 16)
     if (!d) { console.warn('NPC', id, 'tidak menemukan trotoar — dilewati'); continue }
     const rig = W.makeHuman(opts)
     rig.mesh.castShadow = castShadow
     const h = W.walkHeight(d)
-    // di kebun & tongkrongan, hadap ke pintu masuk (selatan)
-    const hadap = id === 'kang_ujang' || id === 'teh_rina' ? W.UF.fwd(e, n, 180) : towardRoad(d) ?? W.tangentFrame(d).east
+    // di kebun & buruansae, hadap ke pintu masuk (selatan)
+    const hadap = id === 'kang_ujang' || id === 'yuda' ? W.UF.fwd(e, n, 180) : towardRoad(d) ?? W.tangentFrame(d).east
     placeOnPlanet(rig.group, d, h, hadap)
     const marker = new THREE.Mesh(markGeo, markMat)
     marker.position.y = 2.4
@@ -805,7 +806,7 @@ export function spawnGameplay() {
   })
 
   // ---- Motor parkir di trotoar Dipatiukur ----
-  const spot = findWalkSpot(W.UF, 23.8, -7.8, 16)
+  const spot = findWalkSpot(W.UF, 17, -7.8, 16)
   const bike = W.makeMotorbike(0xc4423c, 0xf1f0ea)
   bike.group.traverse((o: any) => { if (o.isMesh) o.castShadow = castShadow })
   GAME.bike = bike.group
